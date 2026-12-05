@@ -7,7 +7,7 @@ import { sendblueConfig } from "./config.ts";
 // participants, is_outbound, reply_to.message_handle, thread_originator.
 
 // iMessage relays tapbacks to non-reaction-aware clients as text like
-// `Liked “Option 1: Sat 7pm”`. Map those verbs to reaction kinds.
+// `Liked “Sat, Nov 7, 7:00–9:00 PM”`. Map those verbs to reaction kinds.
 const TEXT_TAPBACKS: Record<string, string> = {
   liked: "like",
   disliked: "dislike",

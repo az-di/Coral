@@ -2,31 +2,41 @@
 
 Add the bot to a group chat (iMessage or Discord), @mention it with a rough request
 ("dinner sometime next weekend"), and it finds a time that works for everyone.
-It reads free/busy from connected calendars, proposes one time when it's
-confident (2–3 when it isn't), collects thumbs-up / thumbs-down / question-mark votes, and posts the locked-in
-time back to the group.
+It reads free/busy from connected calendars, then messages each member privately
+with one proposed time. People vote in their own chat with the bot, with a
+thumbs-up / thumbs-down / question-mark reaction or a yes / no / maybe reply. If
+the time doesn't work, everyone privately gets the next-best one. The group chat
+only sees the start of the plan and the locked-in time.
 
 ## How a plan flows
 
 ```
-@planner dinner next weekend
+@planner dinner next weekend          (in the group)
         │
         ▼
- collecting ── DM "connect your calendar" links, wait ≤10 min
+ collecting ── group: "On it!"; DMs: "connect your calendar" links, wait ≤10 min
         │
         ▼
- proposed (round 1) ── 1 option if confident, 2–3 if not; one bubble per option
-        │  votes: reactions (thumbs up = yes / thumbs down = no / question mark = maybe) or replies ("2", "1 and 3", "none")
-        │  reminders: ≤2 per person at 50% / 85% to people who haven't voted;
-        │    a voter who skipped the leading option gets one nudge about it instead
-        │  deadline: 24h or halfway to the earliest slot, whichever is sooner
+ proposed (round 1) ── one time, DMed to each member
+        │  votes, in each person's DM with the bot: reactions on that message
+        │    (thumbs up = yes / thumbs down = no / question mark = maybe) or replies ("yes", "no", "maybe")
+        │  reminders: ≤2 per person, by DM, at 50% / 85% to people who haven't voted
+        │  deadline: 24h or halfway to the time, whichever is sooner
         ├── yes/maybe from every essential member ▶ locked ✓ (posted to the group)
-        ├── deadline, viable slot ────────────────▶ locked (best = yes + ½·maybe)
-        └── every slot has an essential "no" ─────▶ round 2 (≥2 new options, rejected times excluded)
-                                                    … round 3 …
-                                                    ▼
-                                             organizer_pick ── organizer replies with a number ──▶ locked
+        ├── deadline, at least one yes/maybe ─────▶ locked
+        └── an essential "no", or deadline with ─▶ next round: the next-best time, DMed to everyone
+            no yes/maybe
+                                                    (never one offered before) … and so on
+                                                    ▼  no times left
+                                             organizer_pick ── organizer gets the closest options by DM,
+                                                               replies with a number ──▶ locked
 ```
+
+A vote counts when it's a reaction or reply to the bot's message about that plan,
+or plain text in the DM when the person has only one plan waiting on them. A vote
+on a time from an earlier round gets the current time back instead. Votes typed in
+the group chat are ignored. If the bot can't DM someone, the group is told once,
+and that person is left out of the vote.
 
 Quorum defaults to everyone. The organizer can mark people optional or required
 by name, when starting the plan or any time after: `@planner dinner next weekend,
@@ -113,17 +123,22 @@ open http://localhost:3000/mock
 - **Real coordinator**: each message goes straight to the coordinator, so
   @mentions, vote handling, and round logic all run for real. Provider-specific
   parsing and webhooks aren't involved.
+- **Private threads**: the toggle under the chat header switches between the
+  group and your private thread with the bot, as whoever you're typing as. A red
+  badge counts new private messages. The **Private messages** panel lists every
+  member's thread; click one to open it as that person.
 - **Tapbacks and replies**: double-click, right-click, or long-press a bubble
-  for thumbs up / thumbs down / question mark. Drag a bubble to the right (or choose **Reply**) to reply
-  to it. A reply of "no" to an option bubble counts as a vote on that option.
+  for thumbs up / thumbs down / question mark. Drag a bubble to the right (or
+  choose **Reply**) to reply to it. Votes count only in the private thread: a
+  tapback on the bot's message, or a "yes" / "no" / "maybe" reply.
 - **Seeded calendars**: everyone has weekly free/busy (work hours, a class, a
-  Saturday commitment). For `@planner dinner next weekend` you get Saturday
-  6:00 PM and Sunday 7:00 PM, the times everyone is free. Turn both down and
-  round 2 offers Saturday 8:00 PM. Turn that down too and no dinner-time slot
-  is left, so the organizer picks from the closest options.
+  Saturday commitment). For `@planner dinner next weekend` the bot offers
+  Saturday 6:00 PM, then Saturday 8:00 PM, then Sunday 7:00 PM, the dinner times
+  everyone is free, one at a time. Turn all three down and no dinner-time slot is
+  left, so the organizer picks from the closest options.
 - **Fast-forward**: **+1 hour**, **+12 hours**, and **To deadline** move the
   scheduler's clock in 15-minute steps, so reminders (50% / 85%), deadlines,
-  and new rounds fire in order. Reminder and timeout DMs appear in the side panel.
+  and new rounds fire in order. Reminders land in each person's private thread.
 - **Reset** clears the group's plans, votes, messages, and the demo clock.
 
 Mock mode always uses its own in-memory store (Supabase is ignored), so demo
@@ -132,63 +147,40 @@ otherwise templates. The page follows the system light/dark setting.
 
 Suggested demo script:
 
-1. As Maya, send `@planner dinner next weekend`. The bot offers Sat 6:00 PM
-   and Sun 7:00 PM.
-2. As Sam, reply `none`. An essential "no" on every option starts round 2
-   right away, which offers Sat 8:00–10:00 PM. It never re-offers a rejected
-   time and never goes outside dinner hours.
-3. As Maya, Jordan, Priya, and Sam, thumbs-up the round-2 option. Theo stays quiet.
-4. Hit **+12 hours** to show Theo's reminder DM, then **To deadline** to lock
-   in Saturday 8 PM without him. Theo gets a heads-up DM.
+1. As Maya, send `@planner dinner next weekend` in the group. The bot says
+   it's on it, and everyone gets Sat 6:00 PM in their private thread.
+2. Switch to Sam and open **Private with Planner**. Thumbs-down the time. An
+   essential "no" starts round 2 right away, and everyone privately gets
+   Sat 8:00–10:00 PM. It never re-offers a time and never goes outside dinner
+   hours.
+3. As Maya, Jordan, Priya, and Sam, thumbs-up the round-2 time in each private
+   thread. Theo stays quiet.
+4. Hit **+12 hours** to show Theo's reminder, then **To deadline** to lock in
+   Saturday 8 PM without him. The group gets the locked time, and Theo gets a
+   private heads-up.
 
 ## Discord
 
 A text channel or thread acts as the group chat, and everyone who can see the
-channel joins the plan. Discord plans by DM instead of voting in the channel:
-
-```
-@planner dinner next weekend
-        │
-        ▼
- collecting ── DMs everyone (15 people at most): "what times work for you?"
-        │  replies in plain language: "Saturday after 6, not Sunday", "anytime", "none"
-        │  reply again to change an answer; up to 2 reminders to people who haven't answered
-        │  closes when everyone required has answered, or at the deadline
-        │    (24h, or halfway to the end of the window if sooner)
-        ▼
- organizer_pick ── DMs the organizer up to 3 times, those with the fewest conflicts,
-        │  and who can't make each one. They reply with a number within 24 hours.
-        ├── picked ──▶ locked ✓ (posted to the channel)
-        └── no pick ─▶ plan closes, so the channel can start another
-```
+channel joins the plan. Planning works the same as on iMessage: the bot DMs each
+member the proposed time, people vote in that DM with 👍 / 👎 / ❓ reactions or
+replies, and a "no" DMs everyone the next time. The channel only gets the
+"On it!" message and the locked time. Calendar links and reminders are DMs too.
 
 1. In the [Developer Portal](https://discord.com/developers/applications), create an
    application and add a bot. Under **Bot**, enable the **Message Content** and
-   **Server Members** intents, and copy the token into `DISCORD_BOT_TOKEN`.
+   **Server Members** intents, and copy the token into `DISCORD_BOT_TOKEN`. The
+   bot also subscribes to DM messages and DM reactions, which need no switch.
 2. Under **Installation**, use Guild Install only. Invite it with:
    `https://discord.com/oauth2/authorize?client_id=<APP_ID>&permissions=68672&integration_type=0&scope=bot`
 3. Set `BOT_NAME` to what people call the bot. Run `npm run dev`, then in a channel
    send `@YourBot dinner next weekend`.
 
-Someone can be in plans from several channels at once, and a DM doesn't say which
-one it's about. In order:
-
-1. Using Discord's **Reply** on one of the bot's DMs about a plan goes to that plan.
-2. A reply that names a plan, like "dinner: Saturday", goes to that plan. If that
-   plan has closed, the bot says so and doesn't save it to another one.
-3. With one plan collecting answers, a reply goes there. With several, it goes to the
-   only one they haven't answered, and the confirmation says how to correct it.
-4. Otherwise the bot asks, listing the plans by number with their channel and
-   organizer, and uses what they already said once they choose. A bare number that
-   could be a pick or an answer also asks, so it can't lock in a time by accident.
-
-If someone blocks DMs from server members, the bot names them in the channel and
-plans without them. If that's the organizer, they pick in the channel instead, and
-the options there don't show who can't make each one.
-
-With Google configured, connected calendars count too, but the bot doesn't send
-connect links on Discord. Plans live in memory unless Supabase is set up, so a
-restart loses them, and `npm run dev` restarts whenever a file is saved.
+Everyone needs **Allow direct messages from server members** on for that
+server (it's on by default). If someone has it off, the bot can't send them the
+time, so it tells the channel once and plans without them. Plans live in memory unless
+Supabase is set up, so a restart loses them, and `npm run dev` restarts whenever
+a file is saved.
 
 ## Adding a provider
 
@@ -227,12 +219,13 @@ assumptions about them:
 - **Can the bot list group members?** Plans treat listed members as required, and
   people who appear later as optional. With no member list, only the organizer would
   be required, so their vote alone could lock the plan. That needs a new rule first.
-- **Can the bot DM people first?** A failed DM is handled, but those people never
-  get a calendar link or reminders.
+- **Can the bot DM people first?** Voting happens in DMs, so this one matters
+  most. A failed DM is handled (the group is told and that person is left out of
+  the vote), but on a network where the bot can't start DMs, nobody can vote.
+- **Do replies and reactions in a DM carry the original message's id?** Votes are
+  matched to a time through it. Set `replyToHandle` or `reaction.targetHandle`,
+  with `groupId: null`.
 - **Do reactions reach the bot?** If not, set `capabilities.reactions` to `false`.
-- **Vote in the group, or plan by DM?** `capabilities.collectByDm` picks the flow.
-  For DMs, set `replyToHandle` on replies and `groupName` on group messages if the
-  network has them. Both tell someone's plans apart, and neither is required.
 - **Are there sending limits?** Reminders go out on a timer, long after the last
   message from that person.
 
@@ -248,8 +241,7 @@ assumptions about them:
 ## Privacy
 
 - Only free/busy blocks are read, never event titles or details (the OAuth scope can't see them).
-- The bot acts only on messages that @mention it, vote on its open proposal, or are sent to it by DM.
-- With Claude configured, DM replies about availability are sent to Anthropic to be read. Only the resulting times are stored.
+- In the group, the bot acts only on messages that @mention it. Votes, reminders, and the organizer's pick happen in each person's DM with the bot, so nobody's answer is visible to the group. A DM to it when you're not in a plan gets a short help reply.
 - Preferences will be learned from how people respond, not from calendar contents.
 
 ## Open risks / next steps
@@ -258,7 +250,7 @@ assumptions about them:
   registered users. Photon doesn't document whether a pool line receives messages in a group a person creates, so
   [docs/testing-photon.md](docs/testing-photon.md) checks that first. Business (dedicated line) supports groups fully.
 - **Sendblue reactions**: Photon delivers native reactions, but Sendblue doesn't document inbound reaction fields. We accept likely
-  structured fields plus iMessage's `Liked "…"` text form, and numbered replies always
+  structured fields plus iMessage's `Liked "…"` text form, and yes / no / maybe replies always
   work. Confirm with a real webhook capture.
 - **Scale**: the per-group lock, webhook dedupe, and scheduler are in-process. Running
   more than one instance needs a Postgres advisory lock and a single scheduler/queue.

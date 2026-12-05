@@ -141,5 +141,5 @@ test('round-trips for "@planner dinner next weekend": no parse call, only the tw
   );
   assert.equal([...repo.plans.values()][0].status, "proposed");
   assert.equal(calls.parse.length, 0, "rules understood the request");
-  assert.equal(calls.create, 2, "the ack and the proposal intro are reworded; option bubbles never are");
+  assert.equal(calls.create, 3, "the ack, then each member's private proposal");
 });

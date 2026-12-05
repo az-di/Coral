@@ -1,15 +1,14 @@
 import { loadAvailability } from "../calendar/availability.ts";
 import { connectUrl } from "../calendar/links.ts";
-import { pickDistinct, scoreSlots } from "../calendar/slots.ts";
+import { scoreSlots } from "../calendar/slots.ts";
 import { config, hasGoogle } from "../config.ts";
 import type { Repo } from "../db/repo.ts";
-import { formatOption, type Brain, type BotMessage } from "../llm/index.ts";
+import type { Brain, BotMessage } from "../llm/index.ts";
 import { localPart } from "../messaging/address.ts";
 import type { Capabilities, InboundMessage, Messenger } from "../messaging/types.ts";
 import { isMentioned, stripMention } from "../messaging/mentions.ts";
 import { parseVotes, type ParsedVote } from "../messaging/votes.ts";
 import { formatDeadline, formatSlot } from "../time.ts";
-import { OPEN_STATUSES } from "../types.ts";
 import type {
   CandidateSlot,
   MemberRole,
@@ -18,20 +17,9 @@ import type {
   PlanMember,
   PreferenceUpdate,
   Preferences,
-  TimeWindow,
   User,
+  Vote,
 } from "../types.ts";
-import {
-  clipWindows,
-  collectionDeadline,
-  describeWindow,
-  fewestConflicts,
-  invertWindows,
-  MAX_DM_MEMBERS,
-  MAX_DM_OPTIONS,
-  ORGANIZER_PICK_MS,
-} from "./dm-planning.ts";
-import { readNumber, routeDirect, routeReply, type DmChoice, type DmPlan, type DmRoute } from "./dm-routing.ts";
 import { KeyedLock } from "./lock.ts";
 import { mergePreferences, describeUpdate } from "./preferences.ts";
 import { isSelf, parseNameIntro, resolveName, type RoleStatement } from "./roles.ts";
@@ -39,9 +27,7 @@ import {
   bestPartialOptions,
   COLLECTING_GRACE_MS,
   computeDeadline,
-  decideOptionCount,
   evaluateRound,
-  leadingSlot,
   reminderDue,
 } from "./rules.ts";
 
@@ -59,10 +45,7 @@ export interface CoordinatorDeps {
   capabilities?: (groupId: string) => Capabilities | undefined;
 }
 
-const DEFAULT_CAPABILITIES: Capabilities = { reactions: true, collectByDm: false };
-
-/** How long a "which plan did you mean?" question can still be answered by number. */
-const PENDING_CHOICE_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_CAPABILITIES: Capabilities = { reactions: true };
 
 /**
  * The central coordinator. Each member's "agent" is their profile and
@@ -79,11 +62,6 @@ export class Coordinator {
   private loadAvailability: typeof loadAvailability;
   private capabilitiesOf: (groupId: string) => Capabilities;
   private lock = new KeyedLock();
-  /**
-   * "Which plan did you mean?" questions awaiting a number, by user id. Held in memory
-   * so a DM's text is never stored; after a restart the bot just asks again.
-   */
-  private pendingChoices = new Map<string, { text: string; choices: DmChoice[]; expiresAt: number }>();
 
   constructor(deps: CoordinatorDeps) {
     this.repo = deps.repo;
@@ -101,7 +79,8 @@ export class Coordinator {
   async handleInbound(msg: InboundMessage): Promise<void> {
     if (msg.isOutbound || !msg.from) return;
     if (!msg.groupId) {
-      if (msg.text && !msg.reaction) await this.handleDirect(msg);
+      // Plans start in group chats, but each person votes in their own DM with the bot.
+      await this.handleDirect(msg);
       return;
     }
     const groupId = msg.groupId;
@@ -139,10 +118,84 @@ export class Coordinator {
         }
         return;
       }
-      if (!open) return; // not addressed to us
-      if (open.status === "proposed") await this.handleVotes(open, sender, msg);
-      else if (open.status === "organizer_pick") await this.handleOrganizerPick(open, sender, msg.text);
+      // Votes come by DM, so other group chatter is ignored. The organizer can still
+      // pick in the group, which is where the options go if their DM failed.
+      if (open?.status === "organizer_pick" && !msg.reaction) await this.handleOrganizerPick(open, sender, msg.text, false);
     });
+  }
+
+  // ───────────────────────────── DMs ─────────────────────────────────
+
+  /**
+   * A DM to the bot: a vote on the time it sent, or the organizer's pick. A reply
+   * or reaction to one of the bot's DMs says exactly which plan and time it's about;
+   * otherwise it's the one plan waiting on this person.
+   */
+  private async handleDirect(msg: InboundMessage): Promise<void> {
+    const sender = await this.repo.upsertUserByAddress(msg.from);
+    const target = msg.reaction?.targetHandle ?? msg.replyToHandle;
+    const linked = target ? await this.repo.getProposalMessage(target) : null;
+
+    let plan: Plan | null = null;
+    if (linked) {
+      plan = await this.repo.getPlan(linked.planId);
+    } else {
+      const waiting = await this.plansWaitingOn(sender);
+      if (waiting.length > 1) {
+        if (!msg.reaction) await this.sayDirect(sender.address, { kind: "vote_which", activities: waiting.map(planLabel) });
+        return;
+      }
+      plan = waiting[0] ?? null;
+      if (!plan) {
+        if (msg.reaction || !msg.text) return;
+        // In a plan that's still waiting on calendars, or not in one at all.
+        const inOne = (await this.openPlansFor(sender)).length > 0;
+        await this.sayDirect(sender.address, { kind: inOne ? "nothing_to_vote" : "dm_help" });
+        return;
+      }
+    }
+    if (!plan) return;
+
+    const planId = plan.id;
+    await this.lock.run(plan.groupId, async () => {
+      const current = await this.repo.getPlan(planId); // re-read inside the lock
+      if (!current) return;
+      if (current.status === "organizer_pick" && current.organizerId === sender.id && !msg.reaction) {
+        await this.handleOrganizerPick(current, sender, msg.text, true);
+        return;
+      }
+      if (current.status !== "proposed") {
+        await this.sayDirect(sender.address, { kind: "vote_closed", activity: planLabel(current) });
+        return;
+      }
+      const slots = await this.repo.listSlots(current.id, current.round);
+      if (linked && !slots.some((s) => s.id === linked.slotId)) {
+        // A reaction or reply to a time from an earlier round.
+        await this.sayDirect(sender.address, {
+          kind: "vote_stale",
+          activity: planLabel(current),
+          slotLabel: this.slotLabel(slots[0], current),
+        });
+        return;
+      }
+      await this.handleVotes(current, sender, msg, slots);
+    });
+  }
+
+  /** Open plans this person is in. */
+  private async openPlansFor(user: User): Promise<Plan[]> {
+    const plans: Plan[] = [];
+    for (const plan of await this.repo.listOpenPlans()) {
+      if ((await this.repo.listMembers(plan.id)).some((m) => m.userId === user.id)) plans.push(plan);
+    }
+    return plans;
+  }
+
+  /** Plans where a DM from this person means something now: a time to vote on, or a pick to make. */
+  private async plansWaitingOn(user: User): Promise<Plan[]> {
+    return (await this.openPlansFor(user)).filter(
+      (p) => p.status === "proposed" || (p.status === "organizer_pick" && p.organizerId === user.id),
+    );
   }
 
   private async startPlan(
@@ -156,12 +209,6 @@ export class Coordinator {
 
     const addresses = new Set([msg.from, ...msg.participants]);
     if (msg.botAddress) addresses.delete(msg.botAddress);
-
-    const byDm = this.capabilitiesOf(groupId).collectByDm;
-    if (byDm && addresses.size > MAX_DM_MEMBERS) {
-      await this.say(groupId, { kind: "too_many_people", count: addresses.size, max: MAX_DM_MEMBERS });
-      return;
-    }
 
     const plan = await this.repo.createPlan({
       groupId,
@@ -186,18 +233,13 @@ export class Coordinator {
       if (!user.name && networkName) user = await this.repo.upsertUserByAddress(address, { name: networkName });
       const role: MemberRole = optionalPhones.has(localPart(address)) ? "optional" : "essential";
       await this.repo.addMember(plan.id, user.id, role);
-      if (!byDm && this.calendarsEnabled && !(await this.repo.getCalendarConnection(user.id))) unconnected.push(user);
+      if (this.calendarsEnabled && !(await this.repo.getCalendarConnection(user.id))) unconnected.push(user);
     }
     const roles = await this.applyRoles(plan, statements, organizer);
     const optional = (await this.repo.listMembers(plan.id)).filter((m) => m.role === "optional");
     const optionalNames = (await Promise.all(optional.map((m) => this.repo.getUser(m.userId)))).flatMap((u) =>
       u ? [displayName(u)] : [],
     );
-
-    if (byDm) {
-      await this.askEveryone(plan, optionalNames, roles.question);
-      return;
-    }
 
     await this.say(groupId, {
       kind: "ack",
@@ -226,295 +268,6 @@ export class Coordinator {
     if (unreachable.length) await this.say(groupId, { kind: "dm_failed", names: unreachable });
     await this.repo.updatePlan(plan.id, {
       deadline: new Date(this.now().getTime() + COLLECTING_GRACE_MS).toISOString(),
-    });
-  }
-
-  // ───────────────────────── planning by DM ──────────────────────────
-  //
-  // collecting: everyone is asked by DM, and their answers are saved on the member.
-  // organizer_pick: once all are in (or the deadline passes), the organizer picks.
-
-  private async askEveryone(created: Plan, optionalNames: string[], question: BotMessage | null): Promise<void> {
-    const now = this.now();
-    const deadline = collectionDeadline(now, new Date(created.request.windowEnd));
-    const plan = await this.repo.updatePlan(created.id, {
-      deadline: deadline.toISOString(),
-      roundStartedAt: now.toISOString(),
-    });
-    const { activity } = plan.request;
-    const label = windowLabel(plan.request.windowStart, plan.request.windowEnd, plan.timezone);
-    const deadlineLabel = formatDeadline(deadline, plan.timezone);
-
-    await this.say(plan.groupId, { kind: "availability_asked", activity, windowLabel: label, deadlineLabel, optionalNames });
-    if (question) await this.say(plan.groupId, question);
-
-    const organizer = await this.repo.getUser(plan.organizerId);
-    const unreachable: string[] = [];
-    for (const member of await this.repo.listMembers(plan.id)) {
-      const user = await this.repo.getUser(member.userId);
-      if (!user) continue;
-      const sent = await this.sayAboutPlan(plan, user.address, {
-        kind: "availability_ask",
-        name: user.name,
-        organizerName: user.id === plan.organizerId || !organizer ? null : displayName(organizer),
-        activity,
-        groupName: plan.groupName,
-        windowLabel: label,
-        deadlineLabel,
-      });
-      if (sent) continue;
-      // Nobody should wait for an answer that can't come.
-      unreachable.push(displayName(user));
-      await this.repo.updateMember(plan.id, user.id, { timedOut: true });
-    }
-    if (unreachable.length) await this.say(plan.groupId, { kind: "dm_unreachable", names: unreachable });
-    await this.closeCollectionIfDone(plan);
-  }
-
-  /** A DM to the bot: an answer about times, the organizer's pick, or someone who needs pointing to a group. */
-  private async handleDirect(msg: InboundMessage): Promise<void> {
-    const sender = await this.repo.upsertUserByAddress(msg.from);
-    const text = stripMention(msg.text);
-
-    // Anything but a number moves on from an earlier "which plan?" question.
-    const pending = this.pendingChoices.get(sender.id);
-    this.pendingChoices.delete(sender.id);
-
-    // A reply to one of the bot's messages says exactly which plan it's about.
-    const replied = msg.replyToHandle ? await this.planRepliedTo(msg.replyToHandle, sender) : null;
-    if (replied) {
-      await this.followRoute(routeReply(text, replied), sender, text);
-      return;
-    }
-
-    const number = readNumber(text);
-    if (pending && number !== null && pending.expiresAt > this.now().getTime()) {
-      const choice = pending.choices[number - 1];
-      if (choice) await this.followRoute(choice, sender, pending.text);
-      else await this.askWhichPlan(pending.choices, sender, pending.text);
-      return;
-    }
-
-    await this.followRoute(routeDirect(text, await this.dmPlansFor(sender)), sender, text);
-  }
-
-  /** Their plans that are planned by DM: open ones, plus finished ones whose dates haven't passed, which they might still mention. */
-  private async dmPlansFor(sender: User): Promise<DmPlan[]> {
-    const now = this.now().getTime();
-    const plans = (await this.repo.listPlansForUser(sender.id)).filter(
-      (p) =>
-        this.capabilitiesOf(p.groupId).collectByDm &&
-        (OPEN_STATUSES.includes(p.status) || Date.parse(p.request.windowEnd) > now),
-    );
-    const views = await Promise.all(plans.map((p) => this.dmPlanView(p, sender)));
-    return views.flatMap((v) => (v ? [v] : []));
-  }
-
-  private async dmPlanView(plan: Plan, sender: User): Promise<DmPlan | null> {
-    const member = (await this.repo.listMembers(plan.id)).find((m) => m.userId === sender.id);
-    if (!member) return null;
-    const isOrganizer = plan.organizerId === sender.id;
-    const optionCount =
-      isOrganizer && plan.status === "organizer_pick" ? (await this.repo.listSlots(plan.id, plan.round)).length : 0;
-    return { plan, isOrganizer, answered: member.statedAvailability !== null, optionCount };
-  }
-
-  private async planRepliedTo(handle: string, sender: User): Promise<DmPlan | null> {
-    const planId = await this.repo.getPlanIdForMessage(handle);
-    const plan = planId ? await this.repo.getPlan(planId) : null;
-    return plan ? this.dmPlanView(plan, sender) : null;
-  }
-
-  private async followRoute(route: DmRoute, sender: User, text: string): Promise<void> {
-    switch (route.kind) {
-      case "answer":
-        await this.lock.run(route.plan.groupId, () => this.saveAvailability(route.plan.id, sender, text, route.others));
-        break;
-      case "pick":
-        await this.lock.run(route.plan.groupId, () => this.pickFromDm(route.plan.id, sender, route.option));
-        break;
-      case "pick_invalid":
-        await this.sayPickInvalid(route.plan, sender, route.optionCount);
-        break;
-      case "closed":
-        await this.sayClosed(route.plan, sender, route.others);
-        break;
-      case "ask":
-        await this.askWhichPlan(route.choices, sender, text);
-        break;
-      case "none":
-        await this.sayDirect(sender.address, { kind: "dm_help" });
-        break;
-    }
-  }
-
-  /** Lists the plans it could be, by number, and remembers what they said so they needn't repeat it. */
-  private async askWhichPlan(choices: DmChoice[], sender: User, text: string): Promise<void> {
-    const labels = await Promise.all(
-      choices.map(async (choice) => {
-        const plan = await this.describePlanFor(choice.plan, sender);
-        if (choice.kind === "answer") {
-          // Only spell out the action when a pick is also on the list, which is when a bare number was sent.
-          return choices.some((c) => c.kind === "pick") ? `Use "${text}" as your answer for ${plan}` : plan;
-        }
-        const slots = await this.repo.listSlots(choice.plan.id, choice.plan.round);
-        const slot = slots.find((s) => s.optionNumber === choice.option);
-        return `Pick ${slot ? this.slotLabel(slot, choice.plan) : `option ${choice.option}`} for ${plan}`;
-      }),
-    );
-    const sent = await this.sayDirect(sender.address, { kind: "availability_which", choices: labels });
-    if (sent) this.pendingChoices.set(sender.id, { text, choices, expiresAt: this.now().getTime() + PENDING_CHOICE_MS });
-  }
-
-  private async describePlanFor(plan: Plan, sender: User): Promise<string> {
-    const organizer = plan.organizerId === sender.id ? null : await this.repo.getUser(plan.organizerId);
-    const organizedBy = plan.organizerId === sender.id ? "you" : organizer ? displayName(organizer) : "someone";
-    const dates = windowLabel(plan.request.windowStart, plan.request.windowEnd, plan.timezone);
-    return `${planLabel(plan)} (organized by ${organizedBy}, ${dates})`;
-  }
-
-  private async sayPickInvalid(plan: Plan, sender: User, optionCount: number): Promise<void> {
-    await this.sayAboutPlan(plan, sender.address, { kind: "pick_invalid", activity: plan.request.activity, optionCount });
-  }
-
-  private async sayClosed(plan: Plan, sender: User, others: Plan[]): Promise<void> {
-    await this.sayAboutPlan(plan, sender.address, {
-      kind: "availability_closed",
-      activity: planLabel(plan),
-      finished: plan.status !== "organizer_pick",
-      otherActivities: others.map(planLabel),
-    });
-  }
-
-  private async saveAvailability(planId: string, sender: User, text: string, others: Plan[] = []): Promise<void> {
-    const plan = await this.repo.getPlan(planId); // re-read inside the lock
-    if (!plan) return;
-    const { activity, windowStart, windowEnd } = plan.request;
-    if (plan.status !== "collecting") {
-      await this.sayClosed(plan, sender, []);
-      return;
-    }
-    const window: TimeWindow = { start: windowStart, end: windowEnd };
-    const reading = await this.brain.parseAvailability(text, { now: this.now(), timezone: plan.timezone, activity, window });
-    const windows = reading.kind === "windows" ? clipWindows(reading.windows, window) : [];
-    // Times entirely outside the plan aren't an answer, so ask again rather than count them as "nothing works".
-    if (reading.kind === "unclear" || (reading.kind === "windows" && windows.length === 0)) {
-      await this.sayAboutPlan(plan, sender.address, {
-        kind: "availability_unclear",
-        activity,
-        windowLabel: windowLabel(windowStart, windowEnd, plan.timezone),
-      });
-      return;
-    }
-
-    await this.repo.updateMember(plan.id, sender.id, { statedAvailability: windows, timedOut: false });
-    const waitingOn = (await this.repo.listMembers(plan.id)).filter(isAwaitedAnswer).length;
-    await this.sayAboutPlan(plan, sender.address, {
-      kind: "availability_saved",
-      activity: planLabel(plan),
-      windowLabels: windows.map((w) => describeWindow(w, window, plan.timezone)),
-      waitingOn,
-      otherActivities: others.map(planLabel),
-    });
-    await this.closeCollectionIfDone(plan);
-  }
-
-  /** The organizer's pick by DM. Re-reads the plan, since a stale reply must not lock in a plan that's moved on. */
-  private async pickFromDm(planId: string, sender: User, option: number): Promise<void> {
-    const plan = await this.repo.getPlan(planId);
-    if (!plan || plan.organizerId !== sender.id) return;
-    if (plan.status !== "organizer_pick") {
-      await this.sayClosed(plan, sender, []);
-      return;
-    }
-    const slots = await this.repo.listSlots(plan.id, plan.round);
-    const slot = slots.find((s) => s.optionNumber === option);
-    if (slot) await this.lockIn(plan, slot.id);
-    else await this.sayPickInvalid(plan, sender, slots.length);
-  }
-
-  private async closeCollectionIfDone(plan: Plan): Promise<void> {
-    if (!(await this.repo.listMembers(plan.id)).some(isAwaitedAnswer)) await this.offerTimesToOrganizer(plan);
-  }
-
-  /** Finds the overlap in what people said and asks the organizer to choose. */
-  private async offerTimesToOrganizer(plan: Plan): Promise<void> {
-    const members = await this.repo.listMembers(plan.id);
-    const bounds: TimeWindow = { start: plan.request.windowStart, end: plan.request.windowEnd };
-    const availability = await this.loadAvailability(
-      this.repo,
-      members.map((m) => m.userId),
-      new Date(bounds.start),
-      new Date(bounds.end),
-    );
-    const preferences = new Map<string, Preferences>();
-    for (const m of members) {
-      const prefs = await this.repo.getPreferences(m.userId);
-      if (prefs) preferences.set(m.userId, prefs);
-      if (m.statedAvailability === null) continue;
-      const busy = invertWindows(m.statedAvailability, bounds).map((w) => ({ start: new Date(w.start), end: new Date(w.end) }));
-      availability.set(m.userId, [...(availability.get(m.userId) ?? []), ...busy]);
-    }
-    const ranked = scoreSlots({
-      request: plan.request,
-      timezone: plan.timezone,
-      availability,
-      // Everyone counts as optional here so conflicts lower a slot instead of removing it:
-      // when nothing suits everyone, the organizer still sees the closest times.
-      roles: new Map(members.map((m) => [m.userId, "optional" as const])),
-      notBefore: this.now(),
-      preferences,
-      anyReasonableHour: true,
-    });
-    if (ranked.length === 0) {
-      await this.fail(plan);
-      return;
-    }
-    const picked = pickDistinct(fewestConflicts(ranked), MAX_DM_OPTIONS, plan.timezone);
-    const slots = await this.repo.addSlots(
-      picked.map((s, i) => ({
-        planId: plan.id,
-        round: plan.round,
-        optionNumber: i + 1,
-        start: s.start.toISOString(),
-        end: s.end.toISOString(),
-        score: s.score,
-      })),
-    );
-    const deadline = new Date(this.now().getTime() + ORGANIZER_PICK_MS);
-    await this.repo.updatePlan(plan.id, { status: "organizer_pick", deadline: deadline.toISOString() });
-
-    const nameOf = async (id: string) => {
-      const user = await this.repo.getUser(id);
-      return user ? displayName(user) : "someone";
-    };
-    const noAnswer = members.filter((m) => m.statedAvailability === null);
-    const summary = { activity: plan.request.activity, answered: members.length - noAnswer.length, total: members.length };
-    const organizer = await this.repo.getUser(plan.organizerId);
-    const noAnswerNames = await Promise.all(noAnswer.map((m) => nameOf(m.userId)));
-    const options = await Promise.all(
-      slots.map(async (slot, i) => ({
-        optionNumber: slot.optionNumber,
-        label: this.slotLabel(slot, plan),
-        cantNames: await Promise.all(picked[i].conflictUserIds.map(nameOf)),
-      })),
-    );
-
-    const delivered =
-      organizer &&
-      (await this.sayAboutPlan(plan, organizer.address, { kind: "availability_options", organizerName: null, noAnswerNames, options, ...summary }));
-    const organizerName = organizer ? displayName(organizer) : "the organizer";
-    if (delivered) {
-      await this.say(plan.groupId, { kind: "organizer_picking", organizerName, ...summary });
-      return;
-    }
-    // The organizer can't be DMed, so they pick in the group. Who said what stays private.
-    await this.say(plan.groupId, {
-      kind: "availability_options",
-      organizerName,
-      noAnswerNames: [],
-      options: options.map((o) => ({ ...o, cantNames: [] })),
-      ...summary,
     });
   }
 
@@ -656,7 +409,7 @@ export class Coordinator {
       new Date(plan.request.windowEnd),
     );
 
-    // Each "no" narrows the window: never re-propose a rejected time.
+    // Never offer a time twice: each round moves on to the next-best one.
     const previous = await this.repo.listSlots(plan.id);
     const preferences = new Map<string, Preferences>();
     for (const m of members) {
@@ -679,26 +432,20 @@ export class Coordinator {
       return;
     }
 
-    const unknownCount = [...availability.values()].filter((v) => v === null).length;
-    const count = decideOptionCount({
-      round: plan.round,
-      memberCount: members.length,
-      unknownCount,
-      topScores: ranked.slice(0, 3).map((s) => s.score),
-    });
-    const picked = pickDistinct(ranked, count, plan.timezone);
-    const deadline = computeDeadline(now, picked[0].start);
+    // One time per round: the best one not offered before.
+    const best = ranked[0];
+    const deadline = computeDeadline(now, best.start);
 
-    const slots = await this.repo.addSlots(
-      picked.map((s, i) => ({
+    const slots = await this.repo.addSlots([
+      {
         planId: plan.id,
         round: plan.round,
-        optionNumber: i + 1,
-        start: s.start.toISOString(),
-        end: s.end.toISOString(),
-        score: s.score,
-      })),
-    );
+        optionNumber: 1,
+        start: best.start.toISOString(),
+        end: best.end.toISOString(),
+        score: best.score,
+      },
+    ]);
     await this.repo.updatePlan(plan.id, {
       status: "proposed",
       deadline: deadline.toISOString(),
@@ -706,44 +453,82 @@ export class Coordinator {
     });
     for (const m of members) await this.repo.updateMember(plan.id, m.userId, { remindersSent: 0 });
 
-    await this.say(plan.groupId, {
-      kind: "proposal",
-      activity: plan.request.activity,
-      round: plan.round,
-      options: slots.map((s) => ({ optionNumber: s.optionNumber, label: this.slotLabel(s, plan) })),
-      deadlineLabel: formatDeadline(deadline, plan.timezone),
-      reactions: this.capabilitiesOf(plan.groupId).reactions,
-      reason: reason === "after_no" ? "after_no" : count > 1 ? "uncertain" : "confident",
-    });
-    // One message per option so each can get its own reaction.
-    for (const slot of slots) {
-      const sent = await this.messenger.sendGroup(
-        plan.groupId,
-        formatOption(slot.optionNumber, this.slotLabel(slot, plan)),
-      );
-      if (sent.messageHandle) await this.repo.linkProposalMessage(sent.messageHandle, plan.id, slot.id);
-    }
+    await this.sendTime(plan, slots[0], members, deadline, reason);
   }
 
-  private async handleVotes(plan: Plan, voter: User, msg: InboundMessage): Promise<void> {
-    const votes = parseVotes(msg);
-    if (votes.length === 0) return;
+  /**
+   * DMs the round's time to every member, each in their own conversation with the
+   * bot. Each DM is linked to the time, so a reaction or reply to it is a vote on it.
+   * Someone who can't be DMed can't vote, so they stop holding up the plan.
+   */
+  private async sendTime(
+    plan: Plan,
+    slot: CandidateSlot,
+    members: PlanMember[],
+    deadline: Date,
+    reason: "confident" | "after_no",
+  ): Promise<void> {
+    const organizer = await this.repo.getUser(plan.organizerId);
+    const unreachable: string[] = [];
+    for (const m of members) {
+      const user = await this.repo.getUser(m.userId);
+      if (!user) continue;
+      const sent = await this.sayDirect(user.address, {
+        kind: "proposal",
+        name: user.name,
+        organizerName: user.id === plan.organizerId || !organizer ? null : displayName(organizer),
+        activity: plan.request.activity,
+        groupName: plan.groupName,
+        round: plan.round,
+        slotLabel: this.slotLabel(slot, plan),
+        deadlineLabel: formatDeadline(deadline, plan.timezone),
+        reactions: this.capabilitiesOf(plan.groupId).reactions,
+        reason,
+      });
+      if (sent?.messageHandle) await this.repo.linkProposalMessage(sent.messageHandle, plan.id, slot.id);
+      if (sent) continue;
+      unreachable.push(displayName(user));
+      if (!m.timedOut) await this.repo.updateMember(plan.id, m.userId, { timedOut: true });
+    }
+    // Said once, when it first happens; later rounds just keep skipping them.
+    if (unreachable.length && plan.round === 1) await this.say(plan.groupId, { kind: "dm_unreachable", names: unreachable });
+  }
 
+  private async handleVotes(plan: Plan, voter: User, msg: InboundMessage, slots: CandidateSlot[]): Promise<void> {
+    const votes = parseVotes(msg);
     let member = (await this.repo.listMembers(plan.id)).find((m) => m.userId === voter.id);
     // Someone added to the chat after the plan started still gets a say, without blocking quorum.
     member ??= await this.repo.addMember(plan.id, voter.id, "optional");
 
-    const slots = await this.repo.listSlots(plan.id, plan.round);
-    let recorded = 0;
+    let recorded: { vote: Vote; slot: CandidateSlot } | null = null;
     for (const vote of votes) {
       for (const slot of await this.resolveSlots(vote, slots, msg)) {
         await this.repo.recordVote(plan.id, slot.id, voter.id, vote.vote);
-        recorded++;
+        recorded = { vote: vote.vote, slot };
       }
     }
-    if (recorded === 0) return;
+    if (!recorded) {
+      // A reaction that isn't a vote (a laugh) needs no answer; unclear text does.
+      if (!msg.reaction) {
+        await this.sayDirect(voter.address, {
+          kind: "vote_unclear",
+          activity: plan.request.activity,
+          slotLabel: this.slotLabel(slots[0], plan),
+          reactions: this.capabilitiesOf(plan.groupId).reactions,
+        });
+      }
+      return;
+    }
     if (member.timedOut) await this.repo.updateMember(plan.id, voter.id, { timedOut: false });
-
+    // A reaction shows on the message itself; a typed answer gets a short confirmation.
+    if (!msg.reaction) {
+      await this.sayDirect(voter.address, {
+        kind: "vote_noted",
+        activity: plan.request.activity,
+        slotLabel: this.slotLabel(recorded.slot, plan),
+        vote: recorded.vote,
+      });
+    }
     await this.advance(plan, false);
   }
 
@@ -760,7 +545,7 @@ export class Coordinator {
       const slot = linked && slots.find((s) => s.id === linked.slotId);
       if (slot) return [slot];
     }
-    // A bare "yes" is only unambiguous when there's a single option.
+    // There's one time per round, so a bare "yes" is about it.
     return slots.length === 1 ? slots : [];
   }
 
@@ -771,7 +556,7 @@ export class Coordinator {
       this.repo.listResponses(plan.id),
       this.repo.listMembers(plan.id),
     ]);
-    const outcome = evaluateRound({ round: plan.round, slots, responses, members, deadlinePassed });
+    const outcome = evaluateRound({ slots, responses, members, deadlinePassed });
 
     switch (outcome.type) {
       case "wait":
@@ -780,13 +565,11 @@ export class Coordinator {
         await this.lockIn(plan, outcome.slotId);
         return;
       case "next_round": {
+        // The next-best time, or the organizer's choice once none are left.
         const next = await this.repo.updatePlan(plan.id, { round: plan.round + 1 });
         await this.proposeRound(next, "after_no");
         return;
       }
-      case "organizer_pick":
-        await this.startOrganizerPick(plan);
-        return;
     }
   }
 
@@ -804,9 +587,7 @@ export class Coordinator {
     const maybeIds = slotVotes.filter((r) => r.vote === "maybe").map((r) => r.userId);
     // "Didn't hear from" means no vote on any option that round, not just this one.
     const roundSlotIds = new Set((await this.repo.listSlots(plan.id, slot.round)).map((s) => s.id));
-    const missing = this.capabilitiesOf(plan.groupId).collectByDm
-      ? members.filter((m) => m.statedAvailability === null)
-      : members.filter((m) => !responses.some((r) => r.userId === m.userId && roundSlotIds.has(r.slotId)));
+    const missing = members.filter((m) => !responses.some((r) => r.userId === m.userId && roundSlotIds.has(r.slotId)));
 
     const label = this.slotLabel(slot, plan);
     await this.say(plan.groupId, {
@@ -832,7 +613,7 @@ export class Coordinator {
       return;
     }
     await this.repo.updatePlan(plan.id, { status: "organizer_pick", deadline: null });
-    await this.say(plan.groupId, {
+    const pick: BotMessage = {
       kind: "organizer_pick",
       activity: plan.request.activity,
       options: options.map((t, i) => ({
@@ -841,28 +622,30 @@ export class Coordinator {
         yes: t.yes,
         maybe: t.maybe,
       })),
-    });
+    };
+    // The organizer chooses in their DM. If that fails, the options go to the group.
+    const organizer = await this.repo.getUser(plan.organizerId);
+    if (organizer && (await this.sayDirect(organizer.address, pick))) {
+      await this.say(plan.groupId, { kind: "organizer_picking", activity: plan.request.activity, organizerName: displayName(organizer) });
+    } else {
+      await this.say(plan.groupId, pick);
+    }
   }
 
-  private async handleOrganizerPick(plan: Plan, sender: User, text: string): Promise<void> {
+  /** The organizer's number, in their DM or (as a fallback) the group. */
+  private async handleOrganizerPick(plan: Plan, sender: User, text: string, inDm: boolean): Promise<void> {
     if (sender.id !== plan.organizerId) return;
-    const choice = /^\s*(\d)\s*$/.exec(text);
-    if (this.capabilitiesOf(plan.groupId).collectByDm) {
-      // Options were numbered when offered, and there are no votes to re-rank them by.
-      const slots = await this.repo.listSlots(plan.id, plan.round);
-      const slot = choice && slots.find((s) => s.optionNumber === Number(choice[1]));
-      if (slot) await this.lockIn(plan, slot.id);
-      else await this.sayDirect(sender.address, { kind: "pick_invalid", activity: plan.request.activity, optionCount: slots.length });
-      return;
-    }
-    if (!choice) return;
     const [slots, responses, members] = await Promise.all([
       this.repo.listSlots(plan.id),
       this.repo.listResponses(plan.id),
       this.repo.listMembers(plan.id),
     ]);
-    const picked = bestPartialOptions(slots, responses, members)[Number(choice[1]) - 1];
+    const options = bestPartialOptions(slots, responses, members);
+    const choice = /^\s*(\d)\s*$/.exec(text);
+    const picked = choice ? options[Number(choice[1]) - 1] : undefined;
     if (picked) await this.lockIn(plan, picked.slot.id);
+    // In the group, other chatter is just chatter; in a DM, the organizer is told what to send.
+    else if (inDm) await this.sayDirect(sender.address, { kind: "pick_invalid", activity: plan.request.activity, optionCount: options.length });
   }
 
   private async fail(plan: Plan): Promise<void> {
@@ -889,10 +672,6 @@ export class Coordinator {
     const now = this.now();
     const deadline = new Date(plan.deadline);
 
-    if (this.capabilitiesOf(plan.groupId).collectByDm) {
-      await this.tickDmPlan(plan, now, deadline);
-      return;
-    }
     if (plan.status === "collecting") {
       if (now >= deadline) await this.proposeRound(plan, "confident");
       return;
@@ -904,7 +683,7 @@ export class Coordinator {
       this.repo.listSlots(plan.id, plan.round),
       this.repo.listResponses(plan.id),
     ]);
-    // Voting on any option this round counts as answering; skipped options are just no response.
+    // Anyone who hasn't voted on this round's time.
     const pending = members.filter(
       (m) => !m.timedOut && !slots.some((s) => responses.some((r) => r.slotId === s.id && r.userId === m.userId)),
     );
@@ -921,78 +700,20 @@ export class Coordinator {
       if (reminderDue(m, roundStartedAt, deadline, now) === null) continue;
       const user = await this.repo.getUser(m.userId);
       if (!user) continue;
-      await this.sayDirect(user.address, {
+      // Restates the time, and is linked to it like the original, so reacting to it votes.
+      const sent = await this.sayDirect(user.address, {
         kind: "reminder",
         name: user.name,
         activity: plan.request.activity,
-        deadlineLabel: formatDeadline(deadline, plan.timezone),
-        remaining: 1 - m.remindersSent,
-      });
-      await this.repo.updateMember(plan.id, m.userId, {
-        remindersSent: m.remindersSent + 1,
-        lastRemindedAt: now.toISOString(),
-      });
-    }
-
-    // Essential members who answered but skipped the leading option get one nudge
-    // about it per round, on the reminder schedule and counting toward the cap.
-    const leading = leadingSlot(slots, responses, members);
-    if (!leading) return;
-    for (const m of members) {
-      if (m.role !== "essential" || m.timedOut || pending.includes(m) || m.nudgedRound === plan.round) continue;
-      if (responses.some((r) => r.slotId === leading.id && r.userId === m.userId)) continue;
-      if (reminderDue(m, roundStartedAt, deadline, now) === null) continue;
-      const user = await this.repo.getUser(m.userId);
-      if (!user) continue;
-      await this.sayDirect(user.address, {
-        kind: "nudge",
-        name: user.name,
-        activity: plan.request.activity,
-        optionNumber: leading.optionNumber,
-        slotLabel: this.slotLabel(leading, plan),
+        slotLabel: this.slotLabel(slots[0], plan),
         deadlineLabel: formatDeadline(deadline, plan.timezone),
         reactions: this.capabilitiesOf(plan.groupId).reactions,
       });
+      if (sent?.messageHandle) await this.repo.linkProposalMessage(sent.messageHandle, plan.id, slots[0].id);
       await this.repo.updateMember(plan.id, m.userId, {
         remindersSent: m.remindersSent + 1,
         lastRemindedAt: now.toISOString(),
-        nudgedRound: plan.round,
       });
-    }
-  }
-
-  private async tickDmPlan(plan: Plan, now: Date, deadline: Date): Promise<void> {
-    if (plan.status === "organizer_pick") {
-      if (now < deadline) return;
-      const organizer = await this.repo.getUser(plan.organizerId);
-      await this.repo.updatePlan(plan.id, { status: "failed", deadline: null });
-      await this.say(plan.groupId, {
-        kind: "pick_expired",
-        activity: plan.request.activity,
-        organizerName: organizer ? displayName(organizer) : "The organizer",
-      });
-      return;
-    }
-    if (plan.status !== "collecting") return;
-
-    const unanswered = (await this.repo.listMembers(plan.id)).filter((m) => m.statedAvailability === null && !m.timedOut);
-    if (now >= deadline) {
-      for (const m of unanswered) await this.repo.updateMember(plan.id, m.userId, { timedOut: true });
-      await this.offerTimesToOrganizer(plan);
-      return;
-    }
-    const startedAt = new Date(plan.roundStartedAt ?? plan.updatedAt);
-    for (const m of unanswered) {
-      if (reminderDue(m, startedAt, deadline, now) === null) continue;
-      const user = await this.repo.getUser(m.userId);
-      if (!user) continue;
-      await this.sayAboutPlan(plan, user.address, {
-        kind: "availability_reminder",
-        name: user.name,
-        activity: plan.request.activity,
-        deadlineLabel: formatDeadline(deadline, plan.timezone),
-      });
-      await this.repo.updateMember(plan.id, m.userId, { remindersSent: m.remindersSent + 1, lastRemindedAt: now.toISOString() });
     }
   }
 
@@ -1032,25 +753,10 @@ export class Coordinator {
       return null;
     }
   }
-
-  /** A DM about one plan, remembered so that replying to it identifies the plan. */
-  private async sayAboutPlan(plan: Plan, address: string, message: BotMessage) {
-    const sent = await this.sayDirect(address, message);
-    if (sent?.messageHandle) {
-      // Losing the link only costs the shortcut, so it mustn't look like a failed DM.
-      await this.repo.linkPlanMessage(sent.messageHandle, plan.id).catch((err) => {
-        console.error("[coordinator] couldn't link a DM to its plan:", err);
-      });
-    }
-    return sent;
-  }
 }
 
-/** The plan's activity and, when known, its channel: "dinner in #friends". */
+/** The plan's activity and, when known, its chat: "dinner in #friends". Tells plans apart in DMs. */
 const planLabel = (plan: Plan) => (plan.groupName ? `${plan.request.activity} in ${plan.groupName}` : plan.request.activity);
-
-/** Whether the plan is still waiting on this member. Optional members and people who can't be reached aren't waited for. */
-const isAwaitedAnswer = (m: PlanMember) => m.role === "essential" && !m.timedOut && m.statedAvailability === null;
 
 /** The person's name, or the end of their phone number on networks that use one. */
 function displayName(user: User): string {

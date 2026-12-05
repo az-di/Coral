@@ -80,7 +80,7 @@ test("non-text content yields empty text (ignored downstream)", () => {
 });
 
 // Mirrors step 5 of docs/testing-photon.md so the guide stays accurate.
-test("testing guide voting walkthrough locks option 2", async () => {
+test("testing guide voting walkthrough: a no moves on, and the second lunch time locks", async () => {
   const repo = new MemoryRepo();
   const messenger = new ConsoleMessenger();
   const coordinator = new Coordinator({
@@ -98,22 +98,29 @@ test("testing guide voting walkthrough locks option 2", async () => {
     coordinator.handleInbound(
       toInbound(group, { id: `w${++n}`, direction: "inbound", sender: { id: from }, content: { type: "text", text } }, [ME, FRIEND]),
     );
+  // Votes happen in each person's own 1:1 chat with the bot.
+  const dmWith = (phone: string): SpaceInfo => ({ id: `any;-;${phone}`, isGroup: false, phone: "+15550009999" });
+  const sayPrivately = (from: string, text: string) =>
+    coordinator.handleInbound(
+      toInbound(dmWith(from), { id: `w${++n}`, direction: "inbound", sender: { id: from }, content: { type: "text", text } }),
+    );
   const react = (from: string, emoji: string, target: string) =>
     coordinator.handleInbound(
-      toInbound(group, { id: `w${++n}`, direction: "inbound", sender: { id: from }, content: { type: "reaction", emoji, target: { id: target } } }),
+      toInbound(dmWith(from), { id: `w${++n}`, direction: "inbound", sender: { id: from }, content: { type: "reaction", emoji, target: { id: target } } }),
     );
   const status = async () => (await repo.getPlan([...repo.plans.keys()][0]))!.status;
 
   await say(ME, "@planner lunch tomorrow");
-  const bubbles = messenger.outbox.filter((o) => o.content.startsWith("Option "));
-  assert.equal(bubbles.length, 2, "a 90-minute lunch fits twice between 11 and 2");
+  const proposals = () => messenger.outbox.filter((o) => o.kind === "direct" && /Please answer by/.test(o.content));
+  assert.equal(proposals().length, 2, "one time at a time, sent to each of us privately");
+  const mine = () => proposals().filter((o) => o.to === `imessage:${ME}`);
 
-  await react(ME, "👎", bubbles[1].messageHandle);
+  await react(ME, "👎", mine()[0].messageHandle);
+  assert.equal(mine().length, 2, "an essential no moves on to the other 90-minute lunch between 11 and 2");
+  await sayPrivately(FRIEND, "maybe");
   assert.equal(await status(), "proposed");
-  await say(FRIEND, "1 maybe, 2 yes"); // I skipped option 1: no response, not a no
-  assert.equal(await status(), "proposed");
-  await say(ME, "2"); // changes my option 2 vote to yes
+  await sayPrivately(ME, "yes");
   assert.equal(await status(), "locked");
   const plan = await repo.getPlan([...repo.plans.keys()][0]);
-  assert.equal(repo.slots.find((s) => s.id === plan!.lockedSlotId)!.optionNumber, 2);
+  assert.equal(repo.slots.find((s) => s.id === plan!.lockedSlotId)!.round, 2);
 });

@@ -1,8 +1,9 @@
 import type { Messenger, SentMessage } from "../messaging/types.ts";
 
 // In-memory chat for local development and demos (MESSAGING_PROVIDERS=mock).
-// Nothing leaves the process: bot messages land in an in-memory group thread
-// that the /mock page renders live.
+// Nothing leaves the process: bot messages land in an in-memory group thread,
+// or in a private thread between the bot and one member, which the /mock page
+// renders live.
 
 export interface MockChatMessage {
   handle: string;
@@ -15,14 +16,20 @@ export interface MockChatMessage {
   reactions: Record<string, string>;
 }
 
+/** A message in a private thread between the bot and one member. */
 export interface MockDirectMessage {
   handle: string;
+  /** The member whose thread this is. */
+  with: string;
+  from: string;
   to: string;
   text: string;
   sentAt: string;
+  replyTo: string | null;
+  reactions: Record<string, string>;
 }
 
-/** The single mock group thread plus the bot's DMs. */
+/** The single mock group thread plus each member's private thread with the bot. */
 export class MockChat {
   messages: MockChatMessage[] = [];
   directs: MockDirectMessage[] = [];
@@ -51,17 +58,38 @@ export class MockChat {
     return message;
   }
 
-  /** Records a tapback. Returns false when the target isn't in the thread. */
-  react(targetHandle: string, from: string, emoji: string): boolean {
-    const target = this.messages.find((m) => m.handle === targetHandle);
-    if (!target) return false;
+  /** Records a tapback in either kind of thread. Returns where the target is, or null if it's unknown. */
+  react(targetHandle: string, from: string, emoji: string): "group" | "direct" | null {
+    const target: { reactions: Record<string, string> } | undefined =
+      this.messages.find((m) => m.handle === targetHandle) ??
+      this.directs.find((d) => d.handle === targetHandle && d.with === from);
+    if (!target) return null;
     target.reactions[from] = emoji;
     this.changed();
-    return true;
+    return this.messages.includes(target as MockChatMessage) ? "group" : "direct";
   }
 
+  /** The bot messaging one member privately. */
   direct(to: string, text: string): MockDirectMessage {
-    const message = { handle: this.nextHandle("dm"), to, text, sentAt: this.now().toISOString() };
+    return this.pushDirect(to, this.botNumber, to, text, null);
+  }
+
+  /** A member messaging the bot privately. */
+  directFrom(from: string, text: string, replyTo: string | null = null): MockDirectMessage {
+    return this.pushDirect(from, from, this.botNumber, text, replyTo);
+  }
+
+  private pushDirect(withNumber: string, from: string, to: string, text: string, replyTo: string | null) {
+    const message: MockDirectMessage = {
+      handle: this.nextHandle("dm"),
+      with: withNumber,
+      from,
+      to,
+      text,
+      sentAt: this.now().toISOString(),
+      replyTo,
+      reactions: {},
+    };
     this.directs.push(message);
     this.changed();
     return message;

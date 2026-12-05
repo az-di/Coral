@@ -48,7 +48,7 @@ export interface Plan {
   groupName: string | null;
   organizerId: string;
   status: PlanStatus;
-  round: number; // 1..MAX_ROUNDS
+  round: number; // 1, 2, … one proposed time per round
   request: ParsedRequest;
   rawRequest: string;
   timezone: string;
@@ -73,11 +73,6 @@ export interface PendingRole {
   candidates: string[]; // user ids
 }
 
-export interface TimeWindow {
-  start: string; // UTC ISO
-  end: string;
-}
-
 export interface PlanMember {
   planId: string;
   userId: string;
@@ -86,10 +81,6 @@ export interface PlanMember {
   lastRemindedAt: string | null;
   /** Set when the deadline passes without a reply; they are notified of the outcome and no longer block quorum. */
   timedOut: boolean;
-  /** Round in which they got a nudge about the leading option (at most one per round). */
-  nudgedRound: number | null;
-  /** Times they said work, when asked by DM. Null: no answer yet. Empty: nothing works. */
-  statedAvailability: TimeWindow[] | null;
 }
 
 export interface CandidateSlot {

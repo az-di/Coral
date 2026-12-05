@@ -13,27 +13,38 @@ import { createServer } from "../src/server.ts";
 const TZ = "America/Los_Angeles";
 const [MAYA, JORDAN, PRIYA, SAM, THEO] = MOCK_USERS.map((u) => u.phone);
 
-test("mock messenger delivers group messages and DMs to the mock chat", async () => {
+test("mock messenger delivers group messages and private threads to the mock chat", async () => {
   const chat = new MockChat(MOCK_BOT, () => new Date("2026-10-28T17:00:00Z"));
   let changes = 0;
   chat.onChange(() => changes++);
   const messenger = new MockMessenger(chat);
 
-  const group = await messenger.sendGroup(MOCK_GROUP_ID, "Option 1: Sat");
-  const dm = await messenger.sendDirect(MAYA, "reminder");
+  const group = await messenger.sendGroup(MOCK_GROUP_ID, "On it!");
+  const dm = await messenger.sendDirect(MAYA, "Can you make it?");
   assert.equal(group.groupId, MOCK_GROUP_ID);
   assert.equal(dm.groupId, null);
   assert.notEqual(group.messageHandle, dm.messageHandle);
   assert.deepEqual(
     chat.messages.map((m) => [m.from, m.text, m.sentAt]),
-    [[MOCK_BOT, "Option 1: Sat", "2026-10-28T17:00:00.000Z"]],
+    [[MOCK_BOT, "On it!", "2026-10-28T17:00:00.000Z"]],
   );
-  assert.deepEqual(chat.directs.map((d) => [d.to, d.text]), [[MAYA, "reminder"]]);
+  const reply = chat.directFrom(MAYA, "yes", dm.messageHandle);
+  assert.deepEqual(
+    chat.directs.map((d) => [d.with, d.from, d.to, d.text, d.replyTo]),
+    [
+      [MAYA, MOCK_BOT, MAYA, "Can you make it?", null],
+      [MAYA, MAYA, MOCK_BOT, "yes", dm.messageHandle],
+    ],
+  );
+  assert.notEqual(reply.handle, dm.messageHandle);
 
-  assert.ok(chat.react(group.messageHandle!, JORDAN, "👍"));
-  assert.ok(!chat.react("missing", JORDAN, "👍"));
+  assert.equal(chat.react(group.messageHandle!, JORDAN, "👍"), "group");
+  assert.equal(chat.react(dm.messageHandle!, MAYA, "👎"), "direct");
+  assert.equal(chat.react(dm.messageHandle!, JORDAN, "👍"), null, "someone else's private thread");
+  assert.equal(chat.react("missing", JORDAN, "👍"), null);
   assert.deepEqual(chat.messages[0].reactions, { [JORDAN]: "👍" });
-  assert.equal(changes, 3);
+  assert.deepEqual(chat.directs[0].reactions, { [MAYA]: "👎" });
+  assert.equal(changes, 5);
 });
 
 test("seeded free/busy expands weekly patterns in local time", () => {
@@ -81,6 +92,14 @@ async function startMock() {
   return { demo, clock, chat, repo, base, post, close };
 }
 
+/** Each member's private copy of the proposed time. */
+const proposalsTo = (chat: MockChat, phone: string) =>
+  chat.directs.filter((d) => d.to === phone && /Please answer by/.test(d.text));
+/** The proposed times, in order, once each. */
+const proposedTimes = (chat: MockChat) => [
+  ...new Set(chat.directs.filter((d) => /Please answer by/.test(d.text)).map((d) => d.text.split("\n\n")[1])),
+];
+
 /** The webhook acknowledges first and processes in the background, so poll. */
 async function until(check: () => boolean | Promise<boolean>, what: string) {
   for (let i = 0; i < 100; i++) {
@@ -99,29 +118,31 @@ test("mock chat runs a full plan through the real webhook path", async (t) => {
   assert.match(await page.text(), /<title>Mock Group Chat<\/title>/);
 
   assert.equal((await post("/mock/api/send", { from: MAYA, text: "@planner dinner next weekend" })).status, 200);
-  const options = () => chat.messages.filter((m) => m.text.startsWith("Option "));
-  await until(() => options().length === 2, "option bubbles");
-  // Priya is busy Saturday until 6 and Maya Sunday until 7, so the seeded calendars pick these.
-  assert.deepEqual(
-    options().map((m) => m.text),
-    ["Option 1: Sat, Nov 7, 6:00–8:00 PM", "Option 2: Sun, Nov 8, 7:00–9:00 PM"],
-  );
-  const [opt1, opt2] = options();
+  await until(() => MOCK_USERS.every((u) => proposalsTo(chat, u.phone).length === 1), "the first time, sent to everyone");
+  // Priya is busy Saturday until 6, so the seeded calendars pick this first.
+  assert.deepEqual(proposedTimes(chat), ["Sat, Nov 7, 6:00–8:00 PM"]);
+  assert.ok(chat.messages.every((m) => !/Please answer by/.test(m.text)), "the time isn't posted to the group");
 
-  // Tapback 👍 on option 1, swipe-reply "no" to option 2. Theo stays silent.
-  for (const from of [MAYA, JORDAN, PRIYA, SAM]) {
-    assert.equal((await post("/mock/api/react", { from, target: opt1.handle, emoji: "👍" })).status, 200);
-    assert.equal((await post("/mock/api/send", { from, text: "no", replyTo: opt2.handle })).status, 200);
+  // Tapback 👍 from three people in their own threads, and a swipe-reply "yes" from Sam. Theo stays silent.
+  for (const from of [MAYA, JORDAN, PRIYA]) {
+    const [mine] = proposalsTo(chat, from);
+    assert.equal((await post("/mock/api/react", { from, target: mine.handle, emoji: "👍" })).status, 200);
+    assert.deepEqual(mine.reactions, { [from]: "👍" });
   }
-  await until(async () => (await repo.listResponses([...repo.plans.keys()][0])).length === 8, "8 votes");
-  assert.deepEqual(chat.messages.at(-1)!.replyTo, opt2.handle);
-  assert.deepEqual(Object.values(opt1.reactions), ["👍", "👍", "👍", "👍"]);
+  const [sams] = proposalsTo(chat, SAM);
+  assert.equal((await post("/mock/api/send", { from: SAM, text: "yes", replyTo: sams.handle, dm: true })).status, 200);
+  await until(async () => (await repo.listResponses([...repo.plans.keys()][0])).length === 4, "4 votes");
+  const samsReply = chat.directs.find((d) => d.from === SAM)!;
+  assert.deepEqual([samsReply.with, samsReply.replyTo], [SAM, sams.handle]);
+  await until(() => chat.directs.some((d) => d.to === SAM && /^Got it, you're a yes/.test(d.text)), "Sam's confirmation");
 
   // 12h in: halfway to the deadline, so only Theo gets a reminder.
+  const sentBefore = chat.directs.length;
   const ff = await post("/mock/api/fast-forward", { hours: 12 });
   assert.equal(ff.body.plan.status, "proposed");
-  assert.deepEqual(chat.directs.map((d) => d.to), [THEO]);
-  assert.match(chat.directs[0].text, /reminder/);
+  const later = chat.directs.slice(sentBefore);
+  assert.deepEqual(later.map((d) => d.to), [THEO]);
+  assert.match(later[0].text, /Voting closes/);
   assert.ok(Math.abs(Date.parse(ff.body.now) - Date.parse("2026-10-29T05:00:00Z")) < 5000);
 
   // Deadline: decide without Theo and tell him directly.
@@ -143,7 +164,7 @@ test("mock chat runs a full plan through the real webhook path", async (t) => {
   // A fresh plan works after reset (handles stay unique for the deduper).
   clock.advance(Date.parse("2026-10-28T17:00:00Z") - Date.now());
   await post("/mock/api/send", { from: JORDAN, text: "@planner dinner next weekend" });
-  await until(() => chat.messages.some((m) => m.text.startsWith("Option ")), "a new proposal");
+  await until(() => proposedTimes(chat).length === 1, "a new proposal");
 });
 
 test("mock endpoints reject unknown senders and tapbacks", async (t) => {
@@ -166,38 +187,43 @@ test("/mock isn't served unless the mock provider is on", async (t) => {
   assert.equal((await fetch(`${base}/mock/api/reset`, { method: "POST" })).status, 404);
 });
 
-test("mock data: turning down round 1 gets a real dinner-time round 2", async (t) => {
+test("mock data: a no moves on to the next dinner time", async (t) => {
   const { chat, post, close } = await startMock();
   t.after(close);
-  const options = () => chat.messages.filter((m) => m.text.startsWith("Option "));
 
   await post("/mock/api/send", { from: MAYA, text: "@planner dinner next weekend" });
-  await until(() => options().length === 2, "round 1");
-  await post("/mock/api/send", { from: SAM, text: "none" });
-  await until(() => options().length === 3, "round 2");
-  assert.equal(options().at(-1)!.text, "Option 1: Sat, Nov 7, 8:00–10:00 PM");
-  assert.match(chat.messages.at(-2)!.text, /^That didn't work for everyone, so how about this for dinner instead\?/);
-  const round2 = options().at(-1)!;
+  await until(() => proposalsTo(chat, SAM).length === 1, "round 1");
+  await post("/mock/api/react", { from: SAM, target: proposalsTo(chat, SAM)[0].handle, emoji: "👎" });
+  await until(() => MOCK_USERS.every((u) => proposalsTo(chat, u.phone).length === 2), "round 2, sent to everyone");
+  assert.deepEqual(proposedTimes(chat), ["Sat, Nov 7, 6:00–8:00 PM", "Sat, Nov 7, 8:00–10:00 PM"]);
+  assert.match(proposalsTo(chat, THEO)[1].text, /^That time didn't work for everyone, so how about this for dinner instead\?/);
 
   for (const from of [MAYA, JORDAN, PRIYA, SAM, THEO]) {
-    await post("/mock/api/react", { from, target: round2.handle, emoji: "👍" });
+    await post("/mock/api/react", { from, target: proposalsTo(chat, from)[1].handle, emoji: "👍" });
   }
   await until(() => /Locked in: dinner, Sat, Nov 7, 8:00–10:00 PM/.test(chat.messages.at(-1)!.text), "lock in round 2");
 });
 
-test("mock data: turning down round 2 too leaves no dinner time, so the organizer picks", async (t) => {
+test("mock data: after every dinner time is turned down, the organizer picks", async (t) => {
   const { chat, repo, post, close } = await startMock();
   t.after(close);
-  const options = () => chat.messages.filter((m) => m.text.startsWith("Option "));
 
   await post("/mock/api/send", { from: MAYA, text: "@planner dinner next weekend" });
-  await until(() => options().length === 2, "round 1");
-  await post("/mock/api/send", { from: SAM, text: "none" });
-  await until(() => options().length === 3, "round 2");
-  await post("/mock/api/send", { from: SAM, text: "none" });
+  for (let round = 1; round <= 3; round++) {
+    await until(() => proposalsTo(chat, SAM).length === round, `round ${round}`);
+    await post("/mock/api/send", { from: SAM, text: "no", dm: true });
+  }
   await until(() => [...repo.plans.values()][0].status === "organizer_pick", "organizer pick");
-  assert.equal(options().length, 3, "no off-hours round 3");
-  assert.match(chat.messages.at(-1)!.text, /closest options\. Reply with a number/);
+  assert.deepEqual(
+    proposedTimes(chat),
+    ["Sat, Nov 7, 6:00–8:00 PM", "Sat, Nov 7, 8:00–10:00 PM", "Sun, Nov 8, 7:00–9:00 PM"],
+    "one dinner time at a time, never off-hours",
+  );
+  await until(() => chat.directs.some((d) => d.to === MAYA && /closest options\. Reply with a number/.test(d.text)), "Maya's pick list");
+  assert.match(chat.messages.at(-1)!.text, /I sent Maya the closest options/);
+
+  await post("/mock/api/send", { from: MAYA, text: "2", dm: true });
+  await until(() => [...repo.plans.values()][0].status === "locked", "locked by Maya's pick");
 });
 
 test("mock fast-forward moves what \"tomorrow\" means", async (t) => {
@@ -205,40 +231,15 @@ test("mock fast-forward moves what \"tomorrow\" means", async (t) => {
   t.after(close);
   await post("/mock/api/fast-forward", { hours: 24 }); // Thu Oct 29
   await post("/mock/api/send", { from: MAYA, text: "@planner drinks at 11pm tomorrow" });
-  await until(() => chat.messages.some((m) => m.text.startsWith("Option ")), "a proposal");
-  assert.equal(chat.messages.find((m) => m.text.startsWith("Option "))!.text, "Option 1: Fri, Oct 30, 11:00 PM–1:00 AM");
-});
-
-test("mock: Maya 👎s option 1 and skips option 2, so at +12h she gets one nudge about option 2", async (t) => {
-  const { chat, repo, post, close } = await startMock();
-  t.after(close);
-  const options = () => chat.messages.filter((m) => m.text.startsWith("Option "));
-
-  await post("/mock/api/send", { from: MAYA, text: "@planner dinner next weekend" });
-  await until(() => options().length === 2, "round 1");
-  const [first, second] = options();
-  await post("/mock/api/react", { from: MAYA, target: first.handle, emoji: "👎" });
-  for (const from of [JORDAN, PRIYA, SAM, THEO]) {
-    await post("/mock/api/react", { from, target: second.handle, emoji: "👍" });
-  }
-  await until(() => repo.responses.length === 5, "votes recorded");
-  assert.equal([...repo.plans.values()][0].status, "proposed", "no early lock");
-
-  await post("/mock/api/fast-forward", { hours: 12 });
-  const nudges = chat.directs.filter((d) => d.to === MAYA);
-  assert.equal(nudges.length, 1);
-  assert.match(nudges[0].text, /^Hey Maya, Option 2 \(.+\) is looking likely for dinner/);
-  assert.equal(chat.directs.length, 1, "nobody else is reminded");
-
-  await post("/mock/api/fast-forward", { hours: 9 }); // past the 85% reminder time
-  assert.equal(chat.directs.filter((d) => d.to === MAYA).length, 1, "once per round");
+  await until(() => proposedTimes(chat).length === 1, "a proposal");
+  assert.deepEqual(proposedTimes(chat), ["Fri, Oct 30, 11:00 PM–1:00 AM"]);
 });
 
 test("mock: the organizer can mark a member optional by name", async (t) => {
   const { chat, repo, post, close } = await startMock();
   t.after(close);
   await post("/mock/api/send", { from: MAYA, text: "@planner dinner next weekend, Sam is optional" });
-  await until(() => chat.messages.some((m) => m.text.startsWith("Option ")), "a proposal");
+  await until(() => proposedTimes(chat).length === 1, "a proposal");
   const sam = [...repo.users.values()].find((u) => u.address === SAM)!;
   assert.equal(repo.members.find((m) => m.userId === sam.id)!.role, "optional");
   assert.match(chat.messages.find((m) => m.from === MOCK_BOT)!.text, /Sam is optional\./);

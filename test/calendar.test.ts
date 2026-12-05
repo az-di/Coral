@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createConnectToken, verifyConnectToken } from "../src/calendar/links.ts";
-import { activityHours, localHour, pickDistinct, scoreSlots } from "../src/calendar/slots.ts";
+import { activityHours, localHour, scoreSlots } from "../src/calendar/slots.ts";
 import type { Availability } from "../src/calendar/availability.ts";
 import type { MemberRole, ParsedRequest } from "../src/types.ts";
 
@@ -101,19 +101,6 @@ test("never proposes unreasonable hours", () => {
     assert.ok(localHour(s.start, TZ) >= 8);
     assert.ok(localHour(s.start, TZ) + 2 <= 23);
   }
-});
-
-test("pickDistinct spreads options across days without overlap", () => {
-  const ranked = scoreSlots({
-    request,
-    timezone: TZ,
-    availability: new Map([["a", []]]),
-    roles: new Map(),
-    notBefore,
-  });
-  const picked = pickDistinct(ranked, 2, TZ);
-  assert.equal(picked.length, 2);
-  assert.notEqual(picked[0].start.getUTCDate(), picked[1].start.getUTCDate());
 });
 
 test("slots outside the activity's hours are excluded, not just ranked lower", () => {

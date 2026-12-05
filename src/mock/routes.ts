@@ -13,7 +13,9 @@ import type { MockClock } from "./clock.ts";
 import { MOCK_BOT, MOCK_GROUP_ID, MOCK_GROUP_NAME, type MockUser } from "./fixtures.ts";
 
 // The /mock group chat (MESSAGING_PROVIDERS=mock). Messages typed on the page
-// go straight to the real coordinator as normalized inbound messages.
+// go straight to the real coordinator as normalized inbound messages. The bot
+// sends each member the proposed time in a private thread, and votes come back
+// there (a tapback on that message, or a reply), just like a real network.
 
 const HOUR = 3_600_000;
 /** Fast-forward moves in steps and ticks after each, so reminders fire before the deadline does. */
@@ -36,13 +38,16 @@ export function createMockRouter(deps: MockDemoDeps): Router {
   const isMember = (phone: unknown) => users.some((u) => u.phone === phone);
 
   // Handled in the background, as with a real provider, so the page stays responsive.
-  const deliver = (message: Pick<InboundMessage, "messageHandle" | "from" | "text" | "replyToHandle" | "reaction">) => {
+  const deliver = (
+    message: Pick<InboundMessage, "messageHandle" | "from" | "text" | "replyToHandle" | "reaction">,
+    direct = false,
+  ) => {
     coordinator
       .handleInbound({
         ...message,
         botAddress: MOCK_BOT,
-        groupId: MOCK_GROUP_ID,
-        participants: [...users.map((u) => u.phone), MOCK_BOT],
+        groupId: direct ? null : MOCK_GROUP_ID,
+        participants: direct ? [message.from, MOCK_BOT] : [...users.map((u) => u.phone), MOCK_BOT],
         isOutbound: false,
       })
       .catch((err) => console.error("[mock] failed to handle message:", err));
@@ -138,21 +143,26 @@ export function createMockRouter(deps: MockDemoDeps): Router {
   });
 
   router.post("/mock/api/send", async (req, res) => {
-    const { from, text, replyTo } = req.body ?? {};
+    const { from, text, replyTo, dm } = req.body ?? {};
     const content = String(text ?? "").trim();
     if (!isMember(from) || !content) {
       res.status(400).json({ error: "need a mock user and some text" });
       return;
     }
-    const target = chat.messages.some((m) => m.handle === replyTo) ? (replyTo as string) : null;
-    const message = chat.post(from, content, target);
-    deliver({ messageHandle: message.handle, from, text: content, replyToHandle: target, reaction: null });
+    const direct = dm === true;
+    const inThread = direct
+      ? chat.directs.some((d) => d.handle === replyTo && d.with === from)
+      : chat.messages.some((m) => m.handle === replyTo);
+    const target = inThread ? (replyTo as string) : null;
+    const message = direct ? chat.directFrom(from, content, target) : chat.post(from, content, target);
+    deliver({ messageHandle: message.handle, from, text: content, replyToHandle: target, reaction: null }, direct);
     res.json({ ok: true, handle: message.handle });
   });
 
   router.post("/mock/api/react", async (req, res) => {
     const { from, target, emoji } = req.body ?? {};
-    if (!isMember(from) || !TAPBACKS.has(emoji) || !chat.react(String(target), from, emoji)) {
+    const where = isMember(from) && TAPBACKS.has(emoji) ? chat.react(String(target), from, emoji) : null;
+    if (!where) {
       res.status(400).json({ error: "need a mock user, a message, and one of 👍 👎 ❓" });
       return;
     }
@@ -162,7 +172,7 @@ export function createMockRouter(deps: MockDemoDeps): Router {
       text: "",
       replyToHandle: null,
       reaction: { kind: emoji, targetHandle: String(target), quotedText: null },
-    });
+    }, where === "direct");
     res.json({ ok: true });
   });
 

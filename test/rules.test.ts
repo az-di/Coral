@@ -2,7 +2,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   computeDeadline,
-  decideOptionCount,
   evaluateRound,
   reminderDue,
   tally,
@@ -17,7 +16,6 @@ const member = (userId: string, extra: Partial<PlanMember> = {}): PlanMember => 
   remindersSent: 0,
   lastRemindedAt: null,
   timedOut: false,
-  nudgedRound: null, statedAvailability: null,
   ...extra,
 });
 const slot = (id: string, hour: number): CandidateSlot => ({
@@ -36,15 +34,6 @@ const vote = (userId: string, slotId: string, v: Vote): Response => ({
   userId,
   vote: v,
   createdAt: "",
-});
-
-test("option count: 1 when confident, more when uncertain or after a no", () => {
-  assert.equal(decideOptionCount({ round: 1, memberCount: 4, unknownCount: 0, topScores: [1, 0.8, 0.7] }), 1);
-  assert.equal(decideOptionCount({ round: 1, memberCount: 4, unknownCount: 0, topScores: [1, 0.99, 0.7] }), 2);
-  assert.equal(decideOptionCount({ round: 1, memberCount: 4, unknownCount: 2, topScores: [1, 0.8, 0.7] }), 2);
-  assert.equal(decideOptionCount({ round: 1, memberCount: 4, unknownCount: 3, topScores: [1, 0.8, 0.7] }), 3);
-  assert.equal(decideOptionCount({ round: 2, memberCount: 4, unknownCount: 0, topScores: [1, 0.8, 0.7] }), 2);
-  assert.equal(decideOptionCount({ round: 2, memberCount: 4, unknownCount: 0, topScores: [1] }), 1);
 });
 
 test("deadline: 24h or halfway to the earliest slot, whichever is sooner", () => {
@@ -75,7 +64,7 @@ test("maybe counts as half a yes", () => {
   assert.equal(b.score, 1);
 });
 
-const base = { round: 1, deadlinePassed: false };
+const base = { deadlinePassed: false };
 
 test("unanimous yes locks immediately", () => {
   const out = evaluateRound({
@@ -122,20 +111,38 @@ test("a single essential no moves to the next round without waiting", () => {
   assert.deepEqual(out, { type: "next_round" });
 });
 
-test("round 3 with nothing viable goes to the organizer", () => {
+test("there is no round limit: a no in a late round still moves on to the next time", () => {
   const out = evaluateRound({
     ...base,
-    round: 3,
-    slots: [slot("s1", 18)],
+    slots: [{ ...slot("s1", 18), round: 7 }],
     responses: [vote("u1", "s1", "no")],
-    members: [member("u1")],
+    members: [member("u1"), member("u2")],
   });
-  assert.deepEqual(out, { type: "organizer_pick" });
+  assert.deepEqual(out, { type: "next_round" });
+});
+
+test("an optional member's no doesn't move on; it waits for the others", () => {
+  const out = evaluateRound({
+    ...base,
+    slots: [slot("s1", 18)],
+    responses: [vote("u3", "s1", "no")],
+    members: [member("u1"), member("u2"), member("u3", { role: "optional" })],
+  });
+  assert.deepEqual(out, { type: "wait" });
+});
+
+test("a deadline with no yes or maybe moves on to the next time", () => {
+  const out = evaluateRound({
+    deadlinePassed: true,
+    slots: [slot("s1", 18)],
+    responses: [],
+    members: [member("u1"), member("u2")],
+  });
+  assert.deepEqual(out, { type: "next_round" });
 });
 
 test("deadline decides without timed-out members", () => {
   const out = evaluateRound({
-    round: 1,
     deadlinePassed: true,
     slots: [slot("s1", 18)],
     responses: [vote("u1", "s1", "yes")],

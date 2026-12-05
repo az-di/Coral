@@ -82,8 +82,6 @@ const toMember = (r: Row): PlanMember => ({
   remindersSent: r.reminders_sent,
   lastRemindedAt: r.last_reminded_at,
   timedOut: r.timed_out,
-  nudgedRound: r.nudged_round ?? null,
-  statedAvailability: r.stated_availability ?? null,
 });
 
 const toSlot = (r: Row): CandidateSlot => ({
@@ -228,13 +226,6 @@ export class SupabaseRepo implements Repo {
     return (data as Row[]).map(toPlan);
   }
 
-  async listPlansForUser(userId: string) {
-    const memberships = must(await this.db.from("plan_members").select("plan_id").eq("user_id", userId)) as Row[];
-    if (memberships.length === 0) return [];
-    const data = must(await this.db.from("plans").select().in("id", memberships.map((m) => m.plan_id)));
-    return (data as Row[]).map(toPlan);
-  }
-
   async addMember(planId: string, userId: string, role: MemberRole = "essential") {
     const data = must(
       await this.db
@@ -252,8 +243,6 @@ export class SupabaseRepo implements Repo {
       reminders_sent: patch.remindersSent,
       last_reminded_at: patch.lastRemindedAt,
       timed_out: patch.timedOut,
-      nudged_round: patch.nudgedRound,
-      stated_availability: patch.statedAvailability,
     });
     const data = must(
       await this.db
@@ -325,14 +314,5 @@ export class SupabaseRepo implements Repo {
       await this.db.from("proposal_messages").select().eq("message_id", messageId).maybeSingle(),
     );
     return data ? { planId: (data as Row).plan_id, slotId: (data as Row).slot_id } : null;
-  }
-
-  async linkPlanMessage(messageId: string, planId: string) {
-    must(await this.db.from("plan_dm_messages").upsert({ message_id: messageId, plan_id: planId }));
-  }
-
-  async getPlanIdForMessage(messageId: string) {
-    const data = must(await this.db.from("plan_dm_messages").select("plan_id").eq("message_id", messageId).maybeSingle());
-    return data ? ((data as Row).plan_id as string) : null;
   }
 }

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseRequestWithRules } from "../src/llm/rules.ts";
-import { formatOption, renderTemplate } from "../src/llm/templates.ts";
+import { renderTemplate } from "../src/llm/templates.ts";
 import { formatSlot, localParts, startOfLocalDay, zonedTimeToUtc } from "../src/time.ts";
 
 const TZ = "America/Los_Angeles";
@@ -58,18 +58,27 @@ test("defaults to the next week; rejects non-requests", () => {
   assert.equal(parse("hi"), null);
 });
 
-test("templates keep voting instructions and option format stable", () => {
-  const text = renderTemplate({
+const proposal = (extra: Partial<{ reason: "confident" | "after_no"; organizerName: string | null; reactions: boolean }> = {}) =>
+  renderTemplate({
     kind: "proposal",
+    name: "Sam",
+    organizerName: "Maya",
     activity: "dinner",
+    groupName: null,
     round: 1,
-    options: [{ optionNumber: 1, label: "Sat, Nov 7, 7:00–9:00 PM" }],
+    slotLabel: "Sat, Nov 7, 7:00–9:00 PM",
     deadlineLabel: "Thu 6:00 PM",
     reason: "confident",
+    ...extra,
   });
-  assert.match(text, /👍 yes, 👎 no, ❓ maybe/);
-  assert.match(text, /Thu 6:00 PM/);
-  assert.equal(formatOption(2, "Sun, Nov 8, 6:00–8:00 PM"), "Option 2: Sun, Nov 8, 6:00–8:00 PM");
+
+test("the private proposal names the organizer, keeps the time on its own line, and says how to vote", () => {
+  assert.equal(
+    proposal(),
+    "Hi Sam! Maya is planning dinner. Can you make it?\n\nSat, Nov 7, 7:00–9:00 PM\n\n👍 yes, 👎 no, ❓ maybe. Please answer by Thu 6:00 PM.",
+  );
+  assert.match(proposal({ organizerName: null }), /^Hi Sam! Here's a time for dinner\./);
+  assert.match(proposal({ reactions: false }), /Reply yes, no, or maybe\./);
 });
 
 test("an explicit time replaces the activity's usual hours", () => {
@@ -96,21 +105,6 @@ test("an explicit time is flagged, and one past midnight stretches the window", 
   assert.equal(parse("brunch in the afternoon sunday")!.timeRequested, true);
 });
 
-test("later rounds acknowledge the last one didn't work, even with one option", () => {
-  const proposal = (count: number, reason: "confident" | "uncertain" | "after_no") =>
-    renderTemplate({
-      kind: "proposal",
-      activity: "dinner",
-      round: reason === "after_no" ? 2 : 1,
-      options: Array.from({ length: count }, (_, i) => ({ optionNumber: i + 1, label: `Option ${i + 1}` })),
-      deadlineLabel: "Thu 6:00 PM",
-      reason,
-    });
-  assert.equal(
-    proposal(1, "after_no"),
-    "That didn't work for everyone, so how about this for dinner instead? 👍 yes, 👎 no, ❓ maybe. Please answer by Thu 6:00 PM.",
-  );
-  assert.match(proposal(2, "after_no"), /^That didn't work for everyone, so here are 2 more for dinner\. React with 👍\/👎\/❓/);
-  assert.match(proposal(1, "confident"), /^How about this for dinner\?/);
-  assert.match(proposal(3, "uncertain"), /^A few options for dinner\./);
+test("later rounds acknowledge the last time didn't work", () => {
+  assert.match(proposal({ reason: "after_no" }), /^That time didn't work for everyone, so how about this for dinner instead\?\n\nSat, Nov 7/);
 });

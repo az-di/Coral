@@ -3,8 +3,8 @@ import type { BusyBlock, MemberRole, ParsedRequest, Preferences } from "../types
 import type { Availability } from "./availability.ts";
 
 // Deterministic slot finding: no LLM. Walk the requested window in fixed
-// steps, score each candidate by who is free and how reasonable the hour is,
-// then pick a spread of non-overlapping top slots.
+// steps and score each candidate by who is free and how reasonable the hour is.
+// The coordinator proposes the best one not offered before.
 
 export interface ScoredSlot {
   start: Date;
@@ -13,8 +13,6 @@ export interface ScoredSlot {
   /** Members with calendars who are free / busy for this slot. */
   freeCount: number;
   busyUserIds: string[];
-  /** Everyone with a known conflict: calendar busy, or a time they said never works. */
-  conflictUserIds: string[];
 }
 
 export interface FindSlotsInput {
@@ -29,11 +27,6 @@ export interface FindSlotsInput {
   /** Manual preferences by member. "Never" times count as busy; preferred times nudge the score. */
   preferences?: Map<string, Preferences>;
   stepMinutes?: number;
-  /**
-   * Consider any reasonable hour, not just the activity's usual ones. For when
-   * people have said what works: a 2 PM "dinner" that suits everyone beats none.
-   */
-  anyReasonableHour?: boolean;
 }
 
 const EARLIEST_REASONABLE_HOUR = 8;
@@ -61,9 +54,8 @@ export function activityHours(request: ParsedRequest): { from: number; to: numbe
 const overlaps = (a: { start: Date; end: Date }, b: { start: Date; end: Date }) =>
   a.start < b.end && b.start < a.end;
 
-// Intl formatters are expensive to construct and the slot walk calls these per candidate.
+// Intl formatters are expensive to construct and the slot walk calls this per candidate.
 const hourFormatters = new Map<string, Intl.DateTimeFormat>();
-const dayFormatters = new Map<string, Intl.DateTimeFormat>();
 
 /** Fractional local hour (e.g. 19.5) of a UTC instant in the given IANA timezone. */
 export function localHour(date: Date, timezone: string): number {
@@ -81,15 +73,6 @@ export function localHour(date: Date, timezone: string): number {
   const h = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
   const m = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
   return h + m / 60;
-}
-
-function localDayKey(date: Date, timezone: string): string {
-  let fmt = dayFormatters.get(timezone);
-  if (!fmt) {
-    fmt = new Intl.DateTimeFormat("en-CA", { timeZone: timezone });
-    dayFormatters.set(timezone, fmt);
-  }
-  return fmt.format(date);
 }
 
 function isBusy(blocks: BusyBlock[], slot: { start: Date; end: Date }) {
@@ -121,7 +104,7 @@ export function scoreSlots(input: FindSlotsInput): ScoredSlot[] {
     const unreasonable = startHour < EARLIEST_REASONABLE_HOUR || endHour > LATEST_REASONABLE_END_HOUR;
     if (unreasonable && !request.timeRequested) continue;
     // Out-of-hours slots are dropped, not down-ranked: no 8 AM "dinner" in a later round.
-    if (!input.anyReasonableHour && (startHour < hours.from || endHour > hours.to)) continue;
+    if (startHour < hours.from || endHour > hours.to) continue;
     if (input.exclude?.some((x) => overlaps(x, slot))) continue;
 
     const busyUserIds = connected.filter(([, blocks]) => isBusy(blocks, slot)).map(([id]) => id);
@@ -147,7 +130,6 @@ export function scoreSlots(input: FindSlotsInput): ScoredSlot[] {
         PREFERENCE_WEIGHT * groupFit(input.preferences, roles, slot.start, timezone),
       freeCount: connected.length - busyUserIds.length,
       busyUserIds,
-      conflictUserIds: [...busyUserIds, ...neverUserIds],
     });
   }
   return results.sort((a, b) => b.score - a.score || a.start.getTime() - b.start.getTime());
@@ -186,26 +168,4 @@ function hourScore(startHour: number, endHour: number, request: ParsedRequest): 
   if (startHour >= from && endHour <= to) return 1;
   const distance = startHour < from ? from - startHour : endHour - to;
   return Math.max(0, 1 - distance / 4);
-}
-
-/**
- * Picks up to `count` slots from a ranked list, skipping ones that overlap an
- * already-picked slot and preferring different days so the options are
- * meaningfully different.
- */
-export function pickDistinct(ranked: ScoredSlot[], count: number, timezone: string): ScoredSlot[] {
-  const picked: ScoredSlot[] = [];
-  const days = new Set<string>();
-  // First pass: one per day. Second pass: fill any remaining spots.
-  for (const pass of [0, 1]) {
-    for (const slot of ranked) {
-      if (picked.length >= count) break;
-      if (picked.includes(slot) || picked.some((p) => overlaps(p, slot))) continue;
-      const day = localDayKey(slot.start, timezone);
-      if (pass === 0 && days.has(day)) continue;
-      picked.push(slot);
-      days.add(day);
-    }
-  }
-  return picked.sort((a, b) => a.start.getTime() - b.start.getTime());
 }

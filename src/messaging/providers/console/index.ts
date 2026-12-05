@@ -35,7 +35,7 @@ export const consoleProvider: ProviderDefinition = {
     return {
       name: "console",
       network: "imessage",
-      capabilities: { reactions: true, collectByDm: false },
+      capabilities: { reactions: true },
       messenger: new ConsoleMessenger(),
       routes: mountSendblueWebhook,
     };

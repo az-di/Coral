@@ -3,14 +3,14 @@ import type { CandidateSlot, PlanMember, Response, Vote } from "../types.ts";
 // Pure decision rules for the plan state machine. No I/O, so every policy in
 // the product spec is unit-testable in isolation.
 //
-//   collecting ──▶ proposed (round 1) ──▶ round 2 ──▶ round 3 ──▶ organizer_pick
-//                       │                    │           │              │
-//                       └──────────────▶ locked ◀────────┴──────────────┘
-//   (no viable slots at all ──▶ failed)
+// Each round proposes one time. A "no" from a required member moves on to the
+// next-best time, until a time locks or none are left:
 //
-// Networks that plan by DM go collecting ──▶ organizer_pick ──▶ locked instead (dm-planning.ts).
+//   collecting ──▶ proposed (round 1) ──▶ round 2 ──▶ … ──▶ (no times left) organizer_pick
+//                       │                    │                              │
+//                       └──────────────▶ locked ◀───────────────────────────┘
+//   (no viable slots at all ──▶ failed)
 
-export const MAX_ROUNDS = 3;
 export const MAX_REMINDERS = 2;
 /** Reminders go out at these fractions of the way from round start to deadline. */
 export const REMINDER_AT = [0.5, 0.85];
@@ -19,29 +19,6 @@ export const COLLECTING_GRACE_MS = 10 * 60_000;
 export const MAYBE_WEIGHT = 0.5;
 
 const HOUR = 3_600_000;
-
-/**
- * How many options to send.
- * - 1 when confident: most calendars connected and a clear best slot.
- * - 2-3 when uncertain: many unknown calendars, or the top slots are close.
- * - At least 2 after a round got a "no", since we now know it's tricky.
- */
-export function decideOptionCount(input: {
-  round: number;
-  memberCount: number;
-  unknownCount: number;
-  topScores: number[];
-}): number {
-  const unknownShare = input.memberCount === 0 ? 1 : input.unknownCount / input.memberCount;
-  let count = 1;
-  if (unknownShare > 0.5) count = 3;
-  else if (unknownShare > 0.25) count = 2;
-
-  const [first, second] = input.topScores;
-  if (count === 1 && second !== undefined && first - second < 0.05) count = 2;
-  if (input.round > 1) count = Math.max(count, 2);
-  return Math.min(count, Math.max(input.topScores.length, 1));
-}
 
 /** Default response deadline: 24h, or halfway to the earliest proposed slot, whichever is sooner. */
 export function computeDeadline(now: Date, earliestSlotStart: Date, overrideHours?: number): Date {
@@ -102,16 +79,10 @@ const byScore = (a: SlotTally, b: SlotTally) =>
 /** A slot no essential member said no to, with at least one yes/maybe. */
 const isViable = (t: SlotTally) => !t.essentialNo && t.yes + t.maybe > 0;
 
-/** The option that would win if the round closed now, or null if none is viable. */
-export function leadingSlot(slots: CandidateSlot[], responses: Response[], members: PlanMember[]): CandidateSlot | null {
-  return tally(slots, responses, members).filter(isViable).sort(byScore)[0]?.slot ?? null;
-}
-
 export type RoundOutcome =
   | { type: "wait" }
   | { type: "lock"; slotId: string }
-  | { type: "next_round" }
-  | { type: "organizer_pick" };
+  | { type: "next_round" };
 
 /**
  * Decides what happens after a vote or a deadline.
@@ -119,21 +90,22 @@ export type RoundOutcome =
  * Quorum defaults to everyone. Before the deadline there are two shortcuts:
  * a slot every active essential member said yes or maybe to locks
  * immediately; if every slot already has an essential "no", the round moves
- * on. Otherwise we wait for the deadline.
+ * on to the next time. Otherwise we wait for the deadline.
  *
  * An option someone skipped is "no response" from them, not a "no". A slot
  * is viable when no essential member said no and it has at least one
  * yes/maybe. The best viable slot (yes + ½ maybe, earliest on ties) wins.
+ * There is no round limit: the next round finds the next-best time, and the
+ * coordinator hands the organizer a choice once no times are left.
  */
 export function evaluateRound(input: {
-  round: number;
   slots: CandidateSlot[];
   responses: Response[];
   members: PlanMember[];
   deadlinePassed: boolean;
 }): RoundOutcome {
   const { slots, responses, members } = input;
-  if (slots.length === 0) return { type: input.round < MAX_ROUNDS ? "next_round" : "organizer_pick" };
+  if (slots.length === 0) return { type: "next_round" };
 
   const active = members.filter((m) => !m.timedOut);
   const essential = active.filter((m) => m.role === "essential");
@@ -158,7 +130,7 @@ export function evaluateRound(input: {
 
   const viable = tallies.filter(isViable).sort(byScore);
   if (viable.length) return { type: "lock", slotId: viable[0].slot.id };
-  return { type: input.round < MAX_ROUNDS ? "next_round" : "organizer_pick" };
+  return { type: "next_round" };
 }
 
 /** Best partial options across all rounds, for the organizer to choose from. */

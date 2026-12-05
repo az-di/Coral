@@ -85,7 +85,7 @@ function fakeTelegram(options: { reactions: boolean; failDmsTo?: string[] }) {
       return {
         name: "telegram",
         network: "telegram",
-        capabilities: { reactions: options.reactions, collectByDm: false },
+        capabilities: { reactions: options.reactions },
         messenger,
         routes(app, onMessage) {
           app.post("/webhooks/telegram", (readJson), async (req, res) => {
@@ -95,8 +95,8 @@ function fakeTelegram(options: { reactions: boolean; failDmsTo?: string[] }) {
               messageHandle: String(u.id),
               from: wrap(u.from),
               botAddress: null,
-              groupId: wrap(u.chat),
-              participants: u.members.map(wrap),
+              groupId: u.chat ? wrap(u.chat) : null,
+              participants: u.chat ? u.members.map(wrap) : [wrap(u.from)],
               names: u.names,
               text: u.text,
               replyToHandle: null,
@@ -141,34 +141,43 @@ async function startWith(telegram: ReturnType<typeof fakeTelegram>, calendarsEna
   await new Promise((resolve) => server.once("listening", resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/webhooks/telegram`;
   let id = 0;
-  const say = async (from: string, text: string, names?: Record<string, string>) => {
+  const post = async (from: string, text: string, chat: string | null, names?: Record<string, string>) => {
     await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ id: ++id, from, chat: "chat1", members: ["1", "2"], names, text }),
+      body: JSON.stringify({ id: ++id, from, chat, members: ["1", "2"], names, text }),
     });
     // The route acknowledges first; wait for the coordinator to finish with the message.
     await new Promise((resolve) => setTimeout(resolve, 20));
   };
+  /** In the group chat. */
+  const say = (from: string, text: string, names?: Record<string, string>) => post(from, text, "chat1", names);
+  /** In this person's private chat with the bot, where votes go. */
+  const sayPrivately = (from: string, text: string) => post(from, text, null);
   const close = () => {
     server.closeAllConnections();
     server.close();
   };
-  return { repo, say, close };
+  return { repo, say, sayPrivately, close };
 }
 
 test("a new network plans end to end with no changes outside its own provider", async () => {
   const telegram = fakeTelegram({ reactions: true });
-  const { repo, say, close } = await startWith(telegram);
+  const { repo, say, sayPrivately, close } = await startWith(telegram);
   try {
     await say("1", "@planner dinner next weekend");
     const plan = [...repo.plans.values()][0];
     assert.equal(plan.groupId, "telegram:chat1");
     assert.equal(plan.status, "proposed");
-    assert.ok(telegram.sent.every((m) => m.to === "chat1"), "sends use the network's own ids");
+    assert.ok(telegram.sent.every((m) => ["chat1", "1", "2"].includes(m.to)), "sends use the network's own ids");
+    assert.deepEqual(
+      telegram.sent.filter((m) => /Please answer by/.test(m.content)).map((m) => m.to).sort(),
+      ["1", "2"],
+      "each member gets the time privately",
+    );
 
-    await say("1", "1");
-    await say("2", "1");
+    await sayPrivately("1", "yes");
+    await sayPrivately("2", "yes");
     assert.equal(plan.status, "locked");
     assert.match(telegram.sent.at(-1)!.content, /Locked in: dinner/);
   } finally {
@@ -182,9 +191,9 @@ test("copy only offers emoji votes on networks that support them", async () => {
     const { say, close } = await startWith(telegram);
     try {
       await say("1", "@planner dinner next weekend");
-      const intro = telegram.sent.find((m) => /options for dinner/.test(m.content))!.content;
+      const intro = telegram.sent.find((m) => /Please answer by/.test(m.content))!.content;
       assert.equal(/👍/.test(intro), reactions, intro);
-      assert.match(intro, /[Rr]eply with the numbers/);
+      if (!reactions) assert.match(intro, /Reply yes, no, or maybe/);
     } finally {
       close();
     }

@@ -43,56 +43,108 @@ function setup() {
         ...extra,
       }),
     );
+  /** A private message to the bot: how everyone votes. */
+  const dm = (from: string, content: string, extra: Record<string, unknown> = {}) =>
+    coordinator.handleInbound(
+      parseInbound({
+        content,
+        from_number: number(from),
+        to_number: BOT_NUMBER,
+        group_id: "",
+        message_handle: `dm-${++seq}`,
+        ...extra,
+      }),
+    );
   const plan = async () => (await repo.getOpenPlanForGroup(GROUP)) ?? [...repo.plans.values()].at(-1)!;
-  return { repo, messenger, coordinator, send, plan, advance: (ms: number) => (now = new Date(now.getTime() + ms)) };
+  return { repo, messenger, coordinator, send, dm, plan, advance: (ms: number) => (now = new Date(now.getTime() + ms)) };
 }
 
-const optionBubbles = (m: ConsoleMessenger) => m.outbox.filter((o) => o.content.startsWith("Option "));
+/** Each member's private copy of a proposed time. */
+const proposals = (m: ConsoleMessenger) => m.outbox.filter((o) => o.kind === "direct" && /Please answer by/.test(o.content));
+/** The proposed times, in order, once each (every member gets the same one). */
+const proposedTimes = (m: ConsoleMessenger) => [...new Set(proposals(m).map((o) => o.content.split("\n\n")[1]))];
+const reminderDms = (m: ConsoleMessenger) => m.outbox.filter((o) => o.kind === "direct" && /Voting closes/.test(o.content));
 
-test("happy path: request → options → votes → locked", async () => {
-  const { repo, messenger, send, plan } = setup();
+test("happy path: request → one time, sent to each member privately → votes → locked", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
   await send(ALICE, "@planner dinner sometime next weekend");
 
   const p = await plan();
   assert.equal(p.status, "proposed");
   assert.equal(repo.members.length, 3, "bot is not a member");
-  // No calendars connected → uncertain → 3 options.
-  assert.equal(optionBubbles(messenger).length, 3);
+  // One time per round, sent to each member, even with no calendars connected.
+  assert.deepEqual(proposals(messenger).map((o) => o.to).sort(), [ALICE, BOB, CARA]);
+  assert.equal(proposedTimes(messenger).length, 1);
+  assert.ok(messenger.outbox.filter((o) => o.kind === "group").every((o) => !/Please answer by/.test(o.content)), "the time isn't posted to the group");
+  assert.match(proposals(messenger).find((o) => o.to === BOB)!.content, /…0001 is planning dinner/);
 
-  await send(ALICE, "2");
-  await send(BOB, "2 yes, 1 maybe");
+  await dm(ALICE, "yes");
+  await dm(BOB, "maybe");
   assert.equal((await plan()).status, "proposed", "still waiting on Cara");
-  await send(CARA, "2");
+  assert.match(messenger.outbox.at(-1)!.content, /^Got it, you're a maybe for dinner/);
+  await dm(CARA, "👍");
 
   const locked = await plan();
   assert.equal(locked.status, "locked");
-  const slot = repo.slots.find((s) => s.id === locked.lockedSlotId)!;
-  assert.equal(slot.optionNumber, 2);
+  assert.equal(locked.lockedSlotId, repo.slots[0].id);
+  assert.equal(messenger.outbox.at(-1)!.kind, "group");
   assert.match(messenger.outbox.at(-1)!.content, /Locked in: dinner/);
 });
 
-test("tapback on an option bubble counts as a vote on that option", async () => {
-  const { repo, messenger, send, plan } = setup();
+test("a tapback on the private proposal counts as a vote, without a reply", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
   await send(ALICE, "@planner lunch tomorrow");
-  const bubble = optionBubbles(messenger)[0];
+  const mine = proposals(messenger).find((o) => o.to === BOB)!;
+  const before = messenger.outbox.length;
 
-  await send(BOB, "", { reaction: "like", reply_to: { message_handle: bubble.messageHandle } });
+  await dm(BOB, "", { reaction: "like", reply_to: { message_handle: mine.messageHandle } });
   const votes = await repo.listResponses((await plan()).id);
-  assert.equal(votes.length, 1);
-  assert.equal(repo.slots.find((s) => s.id === votes[0].slotId)!.optionNumber, 1);
+  assert.deepEqual(votes.map((v) => [v.slotId, v.vote]), [[repo.slots[0].id, "yes"]]);
+  assert.equal(messenger.outbox.length, before, "a reaction needs no confirmation");
 });
 
-test("a no on every option moves to round 2 with fresh times", async () => {
-  const { repo, messenger, send, plan } = setup();
+test("votes in the group chat don't count; only private ones do", async () => {
+  const { repo, send, plan } = setup();
   await send(ALICE, "@planner dinner next weekend");
-  await send(BOB, "none");
+  await send(BOB, "no");
+  assert.equal(repo.responses.length, 0);
+  assert.equal((await plan()).round, 1);
+});
+
+test("a private reply that isn't a vote asks again", async () => {
+  const { repo, messenger, send, dm } = setup();
+  await send(ALICE, "@planner dinner next weekend");
+  await dm(BOB, "what's the address?");
+  assert.equal(repo.responses.length, 0);
+  assert.equal(messenger.outbox.at(-1)!.to, BOB);
+  assert.match(messenger.outbox.at(-1)!.content, /^Sorry, I didn't catch that. Can you make dinner on /);
+});
+
+test("a vote on a time from an earlier round is turned away with the current time", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
+  await send(ALICE, "@planner dinner next weekend");
+  const old = proposals(messenger).find((o) => o.to === CARA)!;
+  await dm(BOB, "no");
+  assert.equal((await plan()).round, 2);
+
+  await dm(CARA, "", { reaction: "like", reply_to: { message_handle: old.messageHandle } });
+  const round2 = new Set(repo.slots.filter((x) => x.round === 2).map((x) => x.id));
+  assert.equal(repo.responses.filter((r) => round2.has(r.slotId)).length, 0);
+  assert.match(messenger.outbox.at(-1)!.content, /^That time for dinner has been replaced. The latest is /);
+});
+
+test("an essential no moves on to round 2 with the next-best time", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
+  await send(ALICE, "@planner dinner next weekend");
+  await dm(BOB, "no");
 
   const p = await plan();
   assert.equal(p.round, 2);
   assert.equal(p.status, "proposed");
   const [r1, r2] = [1, 2].map((r) => repo.slots.filter((s) => s.round === r));
-  assert.ok(r2.length >= 1);
-  assert.ok(messenger.outbox.some((o) => /^That didn't work for everyone/.test(o.content)), "round 2 says round 1 didn't work");
+  assert.deepEqual([r1.length, r2.length], [1, 1], "one time per round");
+  const round2 = messenger.outbox.filter((o) => /^That time didn't work for everyone/.test(o.content));
+  assert.deepEqual(round2.map((o) => o.to).sort(), [ALICE, BOB, CARA], "everyone gets the next time privately");
   for (const a of r2) for (const b of r1) assert.ok(a.start >= b.end || a.end <= b.start, "no overlap with rejected");
   for (const s of r2) {
     const [start, end] = [s.start, s.end].map((t) => localHour(new Date(t), "America/Los_Angeles"));
@@ -100,37 +152,40 @@ test("a no on every option moves to round 2 with fresh times", async () => {
   }
 });
 
-test("round 2 with no dinner-time slots left goes to the organizer instead of off-hours times", async () => {
-  const { repo, messenger, send, plan } = setup();
+test("once every dinner-time slot is turned down, the organizer picks instead of off-hours times", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
   await send(ALICE, "@planner dinner tomorrow");
-  assert.equal(repo.slots.length, 2, "17–19 and 19–21 are the only non-overlapping dinners");
-  await send(BOB, "none");
+  await dm(BOB, "no");
+  assert.equal((await plan()).round, 2);
+  await dm(BOB, "no");
 
   const p = await plan();
   assert.equal(p.status, "organizer_pick");
-  assert.equal(p.round, 2);
-  assert.equal(repo.slots.length, 2, "no new (bad) slots were proposed");
-  assert.match(messenger.outbox.at(-1)!.content, /Reply with a number/);
+  // 5–7 PM and 7–9 PM are the only non-overlapping two-hour dinners between 5 and 10.
+  assert.equal(repo.slots.length, 2, "no off-hours times were proposed");
+  const pick = messenger.outbox.find((o) => /Reply with a number/.test(o.content))!;
+  assert.deepEqual([pick.kind, pick.to], ["direct", ALICE], "the organizer picks privately");
+  assert.match(messenger.outbox.at(-1)!.content, /I sent …0001 the closest options/);
 });
 
 test("an explicit time outside the activity's usual hours is honored", async () => {
   const { messenger, send, plan } = setup();
   await send(ALICE, "@planner dinner at 4pm tomorrow");
   assert.equal((await plan()).status, "proposed");
-  assert.deepEqual(optionBubbles(messenger).map((o) => o.content), ["Option 1: Thu, Oct 29, 4:00–6:00 PM"]);
+  assert.deepEqual(proposedTimes(messenger), ["Thu, Oct 29, 4:00–6:00 PM"]);
 });
 
 test("an explicit late time is proposed even past 11 PM", async () => {
   const { messenger, send } = setup();
   await send(ALICE, "@planner drinks at 11pm tomorrow");
-  assert.deepEqual(optionBubbles(messenger).map((o) => o.content), ["Option 1: Thu, Oct 29, 11:00 PM–1:00 AM"]);
+  assert.deepEqual(proposedTimes(messenger), ["Thu, Oct 29, 11:00 PM–1:00 AM"]);
 });
 
 test("\"tomorrow\" follows the coordinator's clock as it moves", async () => {
   const { messenger, send, advance } = setup(); // Wed Oct 28
   advance(2 * 24 * 3_600_000); // Fri Oct 30
   await send(ALICE, "@planner drinks at 11pm tomorrow");
-  assert.deepEqual(optionBubbles(messenger).map((o) => o.content), ["Option 1: Sat, Oct 31, 11:00 PM–1:00 AM"]);
+  assert.deepEqual(proposedTimes(messenger), ["Sat, Oct 31, 11:00 PM–1:00 AM"]);
 });
 
 test("\"tomorrow\" uses the real date when no clock is injected", async () => {
@@ -148,35 +203,39 @@ test("\"tomorrow\" uses the real date when no clock is injected", async () => {
   const tz = "America/Los_Angeles";
   const t = localParts(startOfLocalDay(new Date(), tz, 1), tz);
   const start = zonedTimeToUtc(t.year, t.month, t.day, 23, tz);
-  const expected = `Option 1: ${formatSlot(start, new Date(start.getTime() + 2 * 3_600_000), tz)}`;
-  assert.deepEqual(optionBubbles(messenger).map((o) => o.content), [expected]);
+  assert.deepEqual(proposedTimes(messenger), [formatSlot(start, new Date(start.getTime() + 2 * 3_600_000), tz)]);
 });
 
-test("after 3 failed rounds the organizer picks", async () => {
-  const { messenger, send, plan } = setup();
+test("there's no round limit: it keeps offering the next time until none are left, then the organizer picks", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
   await send(ALICE, "@planner dinner next weekend");
-  await send(ALICE, "1 yes 2 yes 3 yes");
-  for (let i = 0; i < 3; i++) await send(BOB, "none");
+  await dm(ALICE, "yes");
+  for (let i = 0; i < 20 && (await plan()).status === "proposed"; i++) await dm(BOB, "no");
 
-  assert.equal((await plan()).status, "organizer_pick");
-  assert.match(messenger.outbox.at(-1)!.content, /Reply with a number/);
+  const p = await plan();
+  assert.equal(p.status, "organizer_pick");
+  assert.ok(p.round > 3, `more than 3 rounds: ${p.round}`);
+  assert.equal(repo.slots.length, p.round - 1, "one time per round; the last round found none");
+  for (const a of repo.slots) {
+    for (const b of repo.slots) assert.ok(a === b || a.start >= b.end || a.end <= b.start, "no time offered twice");
+  }
+  assert.ok(messenger.outbox.some((o) => o.to === ALICE && /Reply with a number/.test(o.content)));
 
-  await send(BOB, "1"); // not the organizer: ignored
+  await dm(BOB, "1"); // not the organizer: ignored
   assert.equal((await plan()).status, "organizer_pick");
-  await send(ALICE, "1");
+  await dm(ALICE, "1");
   assert.equal((await plan()).status, "locked");
 });
 
 test("reminders (max 2), then the deadline decides without silent members", async () => {
-  const { repo, messenger, coordinator, send, plan, advance } = setup();
+  const { repo, messenger, coordinator, send, dm, plan, advance } = setup();
   await send(ALICE, "@planner dinner next weekend");
-  await send(ALICE, "1 2 3");
-  await send(BOB, "1");
-  await send(BOB, "2 no 3 no");
+  await dm(ALICE, "yes");
+  await dm(BOB, "yes");
 
   const p = await plan();
   const span = Date.parse(p.deadline!) - Date.parse(p.roundStartedAt!);
-  const reminders = () => messenger.outbox.filter((o) => o.kind === "direct" && /reminder/.test(o.content));
+  const reminders = () => reminderDms(messenger);
 
   advance(span * 0.5);
   await coordinator.tick();
@@ -216,6 +275,18 @@ test("a DM gets a how-to reply instead of starting a plan", async () => {
   assert.match(messenger.outbox.at(-1)!.content, /Add me to your group/);
 });
 
+test("a private message about a closed plan says voting is over", async () => {
+  const { messenger, send, dm, plan } = setup();
+  await send(ALICE, "@planner dinner next weekend");
+  await dm(ALICE, "yes");
+  await dm(BOB, "yes");
+  await dm(CARA, "yes");
+  assert.equal((await plan()).status, "locked");
+  const mine = proposals(messenger).find((o) => o.to === BOB)!;
+  await dm(BOB, "no", { reply_to: { message_handle: mine.messageHandle } });
+  assert.equal(messenger.outbox.at(-1)!.content, "Voting for dinner has already closed.");
+});
+
 test("a failed DM (e.g. allowlist rejection) doesn't break the plan", async () => {
   const { messenger, send, plan } = setup();
   messenger.sendDirect = async () => {
@@ -231,59 +302,23 @@ test("organizer can mark people optional inline", () => {
   assert.deepEqual([...optionalPhones], ["+15550000002", "+15550000003"]);
 });
 
-test("partial voters: 👎 on option 1 and a skip on option 2 holds the round; one nudge, no reminders or timeout", async () => {
-  const { repo, messenger, coordinator, send, plan, advance } = setup();
+test("someone who voted isn't reminded; someone who didn't is", async () => {
+  const { messenger, coordinator, send, dm, plan, advance } = setup();
   await send(ALICE, "@planner dinner next weekend");
-  const [first, second] = optionBubbles(messenger);
-  const tap = (from: string, reaction: string, bubble: typeof first) =>
-    send(from, "", { reaction, reply_to: { message_handle: bubble.messageHandle } });
-
-  await tap(ALICE, "dislike", first);
-  await tap(BOB, "like", second);
-  await tap(CARA, "like", second);
-  assert.equal((await plan()).status, "proposed", "Alice skipped option 2, so it can't lock early");
+  await dm(ALICE, "yes");
+  await dm(BOB, "maybe");
 
   const p = await plan();
   const span = Date.parse(p.deadline!) - Date.parse(p.roundStartedAt!);
   advance(span * 0.5);
   await coordinator.tick();
-  advance(span * 0.36);
-  await coordinator.tick();
-  const directs = () => messenger.outbox.filter((o) => o.kind === "direct");
-  assert.deepEqual(directs().map((o) => o.to), [ALICE], "only Alice, who skipped the leading option");
-  assert.match(directs()[0].content, /Option 2 .* is looking likely/);
-  assert.doesNotMatch(directs()[0].content, /reminder/);
-
-  advance(span * 0.2);
-  await coordinator.tick();
-  const done = await plan();
-  assert.equal(done.status, "locked");
-  assert.equal(repo.slots.find((s) => s.id === done.lockedSlotId)!.optionNumber, 2);
-  assert.ok(repo.members.every((m) => !m.timedOut), "nobody timed out");
-  assert.equal(directs().length, 1, "no 'went ahead' DMs");
-  assert.doesNotMatch(messenger.outbox.at(-1)!.content, /Didn't hear from/);
+  assert.deepEqual(reminderDms(messenger).map((r) => r.to), [CARA]);
 });
 
-test("someone who voted on one option isn't reminded; someone who voted on none is", async () => {
-  const { messenger, coordinator, send, plan, advance } = setup();
+test("reminders respect the cap and skip people who already voted", async () => {
+  const { repo, messenger, coordinator, send, dm, plan, advance } = setup();
   await send(ALICE, "@planner dinner next weekend");
-  await send(ALICE, "1");
-  await send(BOB, "2 maybe");
-
-  const p = await plan();
-  const span = Date.parse(p.deadline!) - Date.parse(p.roundStartedAt!);
-  advance(span * 0.5);
-  await coordinator.tick();
-  const reminders = messenger.outbox.filter((o) => o.kind === "direct" && /reminder/.test(o.content));
-  assert.deepEqual(reminders.map((r) => r.to), [CARA]);
-});
-
-test("nudge is for essential members only and respects the 2-reminder cap", async () => {
-  const { repo, messenger, coordinator, send, plan, advance } = setup();
-  await send(ALICE, "@planner dinner next weekend optional: +15550000003");
-  await send(ALICE, "1");
-  await send(BOB, "2 maybe");
-  await send(CARA, "3");
+  await dm(ALICE, "yes");
 
   const p = await plan();
   const span = Date.parse(p.deadline!) - Date.parse(p.roundStartedAt!);
@@ -291,7 +326,7 @@ test("nudge is for essential members only and respects the 2-reminder cap", asyn
   await repo.updateMember(p.id, bob.id, { remindersSent: 2 }); // already used up
   advance(span * 0.9);
   await coordinator.tick();
-  assert.equal(messenger.outbox.filter((o) => o.kind === "direct").length, 0, "Bob is capped; Cara is optional");
+  assert.deepEqual(reminderDms(messenger).map((o) => o.to), [CARA], "Bob is capped");
 });
 
 const roleOf = async (repo: MemoryRepo, phone: string) => {
@@ -310,11 +345,11 @@ test("organizer marks people optional by name when starting a plan", async () =>
 });
 
 test("mid-plan role change by name settles the round when the rest already agreed", async () => {
-  const { repo, messenger, send, plan } = setup();
+  const { repo, messenger, send, dm, plan } = setup();
   await repo.upsertUserByAddress(BOB, { name: "Bob" });
   await repo.upsertUserByAddress(CARA, { name: "Cara" });
   await send(ALICE, "@planner dinner next weekend");
-  await send(ALICE, "1");
+  await dm(ALICE, "yes");
   assert.equal((await plan()).status, "proposed");
 
   await send(BOB, "@planner Cara is optional");
@@ -418,32 +453,27 @@ test("a one-off constraint with no plan open doesn't start one", async () => {
   assert.equal(repo.preferences.size, 0, "never saved as a preference");
 });
 
-test("a one-off constraint during a plan is a 'no' on the matching options, then the round is re-checked", async () => {
+test("a one-off constraint during a plan is a 'no' on the time if it matches, which moves on", async () => {
   const { repo, messenger, send, plan } = setup();
   await repo.upsertUserByAddress(CARA, { name: "Cara" });
-  await send(ALICE, "@planner dinner next weekend"); // Sat Nov 7 – Sun Nov 8, 3 options
-  const options = repo.slots.filter((s) => s.round === 1);
+  await send(ALICE, "@planner dinner next weekend"); // Sat Nov 7 – Sun Nov 8
+  const [first] = repo.slots;
   const day = (iso: string) => localParts(new Date(iso), "America/Los_Angeles").weekday;
-  const sunday = options.filter((s) => day(s.start) === 0).map((s) => s.optionNumber);
-  assert.ok(sunday.length > 0 && sunday.length < options.length, "options on both days");
+  assert.equal(day(first.start), 6, "Saturday first");
 
   await send(CARA, "@planner I can't do next sunday");
-  const cara = await repo.upsertUserByAddress(CARA);
-  const votes = repo.responses.filter((r) => r.userId === cara.id);
-  assert.deepEqual(
-    votes.map((v) => [repo.slots.find((s) => s.id === v.slotId)!.optionNumber, v.vote]),
-    sunday.map((n) => [n, "no"]),
-  );
-  assert.match(messenger.outbox.at(-1)!.content, /^Got it, Cara: marked you as a no for option/);
-  assert.equal(repo.preferences.size, 0, "plan-scoped only");
+  assert.match(messenger.outbox.at(-1)!.content, /The current time isn't then\./);
+  assert.equal(repo.responses.length, 0);
 
-  // Re-checked: once everyone else agrees on a Saturday option, it locks without waiting on Cara.
-  const saturday = options.find((s) => day(s.start) === 6)!;
-  await send(ALICE, String(saturday.optionNumber));
-  await send(BOB, String(saturday.optionNumber));
-  assert.equal((await plan()).status, "proposed", "Cara hasn't said yes to it");
   await send(CARA, "@planner I can't do next saturday");
-  assert.equal((await plan()).round, 2, "every option now has an essential no, so the round moves on");
+  const cara = await repo.upsertUserByAddress(CARA);
+  assert.deepEqual(
+    repo.responses.filter((r) => r.userId === cara.id).map((r) => [r.slotId, r.vote]),
+    [[first.id, "no"]],
+  );
+  assert.ok(messenger.outbox.some((o) => /^Got it, Cara: marked you as a no for the current time\./.test(o.content)));
+  assert.equal(repo.preferences.size, 0, "plan-scoped only");
+  assert.equal((await plan()).round, 2, "an essential no moves on right away");
 });
 
 test("a constraint that matches no current option says so and changes nothing", async () => {
@@ -451,5 +481,5 @@ test("a constraint that matches no current option says so and changes nothing", 
   await send(ALICE, "@planner dinner next weekend");
   await send(BOB, "@planner I'm busy tomorrow");
   assert.equal(repo.responses.length, 0);
-  assert.match(messenger.outbox.at(-1)!.content, /None of the current options are then\./);
+  assert.match(messenger.outbox.at(-1)!.content, /The current time isn't then\./);
 });

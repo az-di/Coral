@@ -109,6 +109,14 @@
   .avatars .avatar { width: 34px; height: 34px; font-size: 13px; border: 2px solid var(--bar); margin: 0 -6px; }
   .group-name { font-size: 11px; color: var(--text); display: inline-flex; align-items: center; gap: 2px; }
   .group-name svg { fill: var(--muted); }
+  .views { display: flex; gap: 4px; justify-content: center; margin-top: 8px; }
+  .views button {
+    border: 0; background: var(--chip); color: var(--text); border-radius: 999px;
+    padding: 4px 12px; font-size: 12px; display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+  }
+  .views button.on { background: var(--blue); color: #fff; }
+  .views .badge { background: #ff3b30; color: #fff; border-radius: 999px; font-size: 10px; min-width: 16px; padding: 1px 4px; }
+  .dm { cursor: pointer; }
 
   .avatar {
     width: 28px;
@@ -560,6 +568,10 @@
       <span class="back" aria-hidden="true"><svg width="12" height="20" viewBox="0 0 12 20"><path d="M10 2 2 10l8 8" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
       <div class="avatars" id="hdr-avatars"></div>
       <div class="group-name"><span id="group-name">Group</span><svg width="7" height="10" viewBox="0 0 7 10"><path d="M1.5 1 5.5 5l-4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" style="stroke:var(--muted)"/></svg></div>
+      <div class="views" role="tablist" aria-label="Thread">
+        <button id="view-group" role="tab">Group</button>
+        <button id="view-dm" role="tab">Private with <span id="view-dm-name">bot</span><span class="badge" id="dm-badge" hidden></span></button>
+      </div>
     </header>
     <section class="thread" id="thread">
       <div id="messages"></div>
@@ -606,7 +618,7 @@
     </section>
 
     <section class="card">
-      <h2>Direct messages from the bot</h2>
+      <h2>Private messages</h2>
       <div class="dms" id="dms"></div>
     </section>
 
@@ -618,8 +630,9 @@
     <section class="card">
       <h2>Tips</h2>
       <ul class="tips">
-        <li>Double-click, right-click, or long-press a bubble for 👍 👎 ❓.</li>
-        <li>Drag a bubble to the right to reply to it.</li>
+        <li>The bot sends each member the proposed time privately. Switch to <b>Private with</b> at the top to vote as whoever you're typing as.</li>
+        <li>Double-click, right-click, or long-press the bot's message for 👍 👎 ❓, or reply "yes", "no", or "maybe".</li>
+        <li>Drag a bubble to the right to reply to it. Click a private message on the right to open that thread.</li>
         <li>Everyone has a seeded calendar, so proposals skip busy times.</li>
         <li>Set someone's preferences with Edit under Members, or in chat: "@planner I don't do mornings".</li>
       </ul>
@@ -666,6 +679,8 @@
   let menuFor = null;
   let typingUntil = 0;
   let botCountAtSend = 0;
+  let view = "group";      // "group" or "dm": the thread shown
+  const seenDms = {};      // phone → bot DMs already seen in that private thread
 
   const store = {
     get(k) { try { return localStorage.getItem(k); } catch { return null; } },
@@ -732,22 +747,55 @@
   }
 
   // ───────────── thread ─────────────
+  /** The messages in the thread on screen: the group, or me and the bot. */
+  const threadMsgs = () => (view === "dm" ? S.directs.filter((d) => d.with === me) : S.messages);
+  const botDmsTo = (phone) => S.directs.filter((d) => d.with === phone && d.from === S.botNumber).length;
+
+  function setView(next) {
+    view = next;
+    cancelReply();
+    renderedKey = "";
+    renderHeader();
+    renderThread();
+  }
+  $("view-group").onclick = () => setView("group");
+  $("view-dm").onclick = () => setView("dm");
+
+  function renderHeader() {
+    if (!S || !me) return;
+    if (view === "dm") seenDms[me] = botDmsTo(me);
+    $("view-group").classList.toggle("on", view === "group");
+    $("view-dm").classList.toggle("on", view === "dm");
+    $("view-dm-name").textContent = botName();
+    const unread = botDmsTo(me) - (seenDms[me] ?? 0);
+    $("dm-badge").hidden = unread <= 0;
+    $("dm-badge").textContent = String(unread);
+    $("group-name").textContent = view === "dm" ? `${botName()} · private with ${nameOf(me)}` : S.groupName;
+    $("hdr-avatars").replaceChildren(
+      ...(view === "dm" ? [avatar(S.botNumber)] : S.users.slice(0, 4).map((u) => avatar(u.phone))),
+    );
+  }
+
   function renderThread() {
-    const key = JSON.stringify([me, S.messages]);
+    const msgs = threadMsgs();
+    const key = JSON.stringify([me, view, msgs]);
     if (key === renderedKey) return;
-    const grew = !renderedKey || JSON.parse(renderedKey)[1].length !== S.messages.length;
+    const grew = !renderedKey || JSON.parse(renderedKey)[2].length !== msgs.length;
     renderedKey = key;
 
     const box = $("messages");
     box.replaceChildren();
-    if (S.messages.length === 0) {
+    if (msgs.length === 0) {
       const hint = el("div", "empty-thread");
-      hint.append("Start the plan by mentioning the bot, like ");
-      hint.append(el("b", null, `@${S.botName} dinner next weekend`));
+      if (view === "dm") {
+        hint.append(`Your private thread with ${botName()}. When a plan starts, the proposed time shows up here for you to vote on.`);
+      } else {
+        hint.append("Start the plan by mentioning the bot, like ");
+        hint.append(el("b", null, `@${S.botName} dinner next weekend`));
+      }
       box.append(hint);
     }
 
-    const msgs = S.messages;
     const lastMine = msgs.findLastIndex((m) => m.from === me);
     msgs.forEach((m, i) => {
       const prev = msgs[i - 1], next = msgs[i + 1];
@@ -811,7 +859,7 @@
   function renderTyping() {
     const typing = $("typing");
     const botCount = S.messages.filter((m) => m.from === S.botNumber).length;
-    const show = Date.now() < typingUntil && botCount <= botCountAtSend;
+    const show = view === "group" && Date.now() < typingUntil && botCount <= botCountAtSend;
     if (show === !typing.hidden) return;
     typing.hidden = !show;
     typing.replaceChildren();
@@ -936,7 +984,7 @@
   }
   $("backdrop").onclick = closeMenu;
   $("menu-reply").onclick = () => {
-    const m = S.messages.find((x) => x.handle === menuFor);
+    const m = threadMsgs().find((x) => x.handle === menuFor);
     closeMenu();
     if (m) startReply(m);
   };
@@ -966,6 +1014,8 @@
     $("as").value = phone;
     $("as-avatar").replaceWith(Object.assign(avatar(phone), { id: "as-avatar" }));
     $("as-name").textContent = nameOf(phone);
+    cancelReply();
+    renderHeader();
     if (S) renderThread();
   }
 
@@ -975,11 +1025,11 @@
     e.preventDefault();
     const text = input.value.trim();
     if (!text) return;
-    const body = { from: me, text, replyTo };
+    const body = { from: me, text, replyTo, dm: view === "dm" };
     input.value = "";
     $("send").disabled = true;
     cancelReply();
-    if (new RegExp(`(^|\\s)@${S.botName}\\b`, "i").test(text)) {
+    if (view === "group" && new RegExp(`(^|\\s)@${S.botName}\\b`, "i").test(text)) {
       botCountAtSend = S.messages.filter((m) => m.from === S.botNumber).length;
       typingUntil = Date.now() + 20_000;
       setTimeout(() => S && renderTyping(), 20_100);
@@ -1046,14 +1096,14 @@
     const status = el("div", "status");
     status.append(el("span", "pill " + p.status, STATUS[p.status] ?? p.status));
     status.append(el("span", "activity", p.activity));
-    if (p.status === "proposed") status.append(el("span", "muted", `Round ${p.round} of 3`));
+    if (p.status === "proposed") status.append(el("span", "muted", `Round ${p.round}`));
     box.append(status);
     if (p.lockedLabel) box.append(el("div", "locked-line", `🎉 ${p.lockedLabel}`));
 
     for (const o of p.options) {
       const opt = el("div", "option");
       const label = el("div", "option-label");
-      label.append(el("span", null, `Option ${o.optionNumber}`), o.label);
+      label.append(el("span", null, "Proposed time"), o.label);
       opt.append(label);
       const votes = el("div", "votes");
       for (const u of S.users) {
@@ -1070,26 +1120,29 @@
     const box = $("dms");
     box.replaceChildren();
     if (S.directs.length === 0) {
-      box.append(el("div", "muted", "Reminders and other 1:1 messages show up here."));
+      box.append(el("div", "muted", "Proposed times, votes, and reminders between the bot and each member show up here."));
       return;
     }
     for (const d of [...S.directs].reverse()) {
       const row = el("div", "dm");
       const body = el("div", "dm-body");
       const head = el("div", "dm-head");
+      const fromBot = d.from === S.botNumber;
       const to = el("span");
-      to.append("To ", el("b", null, nameOf(d.to)));
+      to.append(fromBot ? "To " : "From ", el("b", null, nameOf(d.with)));
       head.append(to, el("span", null, fmt({ weekday: "short", hour: "numeric", minute: "2-digit" }).format(new Date(d.sentAt))));
       body.append(head, el("div", "dm-text", d.text));
-      row.append(avatar(d.to), body);
+      row.append(avatar(d.with), body);
+      row.title = `Open the private thread as ${nameOf(d.with)}`;
+      row.onclick = () => {
+        setMe(d.with);
+        setView("dm");
+      };
       box.append(row);
     }
   }
 
   function renderStatic() {
-    $("group-name").textContent = S.groupName;
-    const hdr = $("hdr-avatars");
-    hdr.replaceChildren(...S.users.slice(0, 4).map((u) => avatar(u.phone)));
     const select = $("as");
     select.replaceChildren(...S.users.map((u) => Object.assign(el("option", null, `${u.name} (${u.phone})`), { value: u.phone })));
     const saved = store.get("mock-chat-me");
@@ -1128,6 +1181,7 @@
     S = snapshot;
     clockSkew = Date.parse(S.now) - Date.now();
     if (firstLoad) renderStatic();
+    renderHeader();
     renderThread();
     renderTyping();
     renderPlan();

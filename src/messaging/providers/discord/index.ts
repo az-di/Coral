@@ -7,6 +7,9 @@ import type { InboundHandler, InboundMessage, Messenger, Provider, ProviderDefin
 // chat, and members' display names fill in until someone introduces themselves.
 // Addresses: discord:channel:<id> and discord:user:<id>.
 //
+// Plans start in a channel, but each member gets the proposed time in a DM and
+// votes there (a reaction on the bot's DM, or a reply), so the DM intents matter.
+//
 // Developer Portal → Bot, enable these privileged intents:
 //   - Message Content (read "@planner dinner next weekend")
 //   - Server Members  (list who is in the channel when a plan starts)
@@ -133,6 +136,7 @@ async function connect(): Promise<Provider> {
       GatewayIntentBits.GuildMessageReactions,
       GatewayIntentBits.MessageContent,
       GatewayIntentBits.DirectMessages,
+      GatewayIntentBits.DirectMessageReactions,
     ],
     // Reactions on messages sent before this process started arrive as partials.
     partials: [Partials.Message, Partials.Channel, Partials.Reaction, Partials.User],
@@ -160,7 +164,7 @@ async function connect(): Promise<Provider> {
   return {
     name: "discord",
     network: "discord",
-    capabilities: { reactions: true, collectByDm: true },
+    capabilities: { reactions: true },
     messenger: new DiscordMessenger(client),
     async start(onMessage) {
       console.log(`[discord] connected as ${client.user!.tag}`);

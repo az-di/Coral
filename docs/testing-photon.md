@@ -7,7 +7,9 @@ look for in the iMessage app and in the server terminal.
 **Pro-plan facts that shape the test** (from Photon's Stable/Spectrum docs):
 
 - Pro uses a **shared pool of lines**. Each person is routed through a pool
-  number, which can differ from person to person.
+  number, which can differ from person to person. The bot sends each member
+  the proposed time in a 1:1 chat, so that private chat may come from a
+  different number than the group.
 - A shared line **only messages people registered as Users** of your project.
   Anyone else fails with `Target not allowed for this project`.
 - Pro **can't create group chats** and gets **no group-change events**
@@ -72,7 +74,7 @@ or run `photon spectrum lines ls`. Text that number from your iPhone:
 
 **Expected:** within a few seconds the bot replies *"Hi! I plan things for
 group chats. Add me to your group…"*. That proves inbound and outbound both
-work.
+work, and that the bot can reach you privately, which is where you'll vote.
 
 If nothing arrives:
 
@@ -86,8 +88,17 @@ If nothing arrives:
    the line number.
 2. Send: `@planner lunch tomorrow`
 
-**Expected:** the bot replies "On it!…", then an intro message, then 1–3
-separate bubbles like `Option 1: Mon, Oct 26, 12:00–1:30 PM`.
+**Expected:** the bot replies in the group with "On it!… I'll message each of
+you privately with a time to vote on." Then you and your friend each get a
+private message from the bot, like:
+
+> Hi! …0001 is planning lunch. Can you make it?
+>
+> Mon, Oct 26, 11:00 AM–12:30 PM
+>
+> 👍 yes, 👎 no, ❓ maybe. Please answer by …
+
+The time is never posted in the group. Only the start and the final result are.
 
 **If the bot never responds in the group** (and the terminal shows nothing),
 the Pro shared pool isn't delivering group messages. Stop here. Groups need
@@ -99,36 +110,41 @@ to confirm. Don't continue with group testing until that's settled.
 
 ## 5. Vote and lock a time
 
-With no calendars connected, the bot is unsure, so it sends several options.
-For lunch that's 2, because only two 90-minute lunches fit between 11 and 2
-(the bot never proposes times outside an activity's usual hours). Test each
-voting style in this order (you plus one friend):
+Everyone votes in their own private chat with the bot, never in the group. The
+bot proposes one time at a time. For lunch only two 90-minute lunches fit
+between 11 and 2 (the bot never proposes times outside an activity's usual
+hours), so this walks through both. Test each voting style in this order (you
+plus one friend):
 
-| Who | Action | Expected |
+| Who | Action, in your private chat with the bot | Expected |
 |---|---|---|
-| You | Tapback thumbs down on the Option 2 bubble | Nothing posted. It's waiting for your friend. |
-| Friend | Reply `1 maybe, 2 yes` | Still nothing. You skipped option 1, which counts as no answer (not a no), and you said no to option 2. |
-| You | Reply `2` | Your option 2 vote changes to yes. Option 2 now has a yes or maybe from everyone, so the bot posts **Locked in: lunch, …** (after a party emoji) with option 2's time. |
+| You | Tapback thumbs down on the bot's message | A no from an essential member moves on right away. You and your friend each get a new private message: "That time didn't work for everyone, so how about this for lunch instead?" with the second lunch time. Nothing is posted in the group. |
+| Friend | Reply `maybe` | The bot confirms privately: "Got it, you're a maybe for lunch on …". It's still waiting for you. |
+| You | Reply `yes` | The new time now has a yes or maybe from everyone, so the bot posts **Locked in: lunch, …** (after a party emoji) in the group. |
 
-An option with a yes or maybe from every essential member locks right away.
-If every option has a no from an essential member, the bot moves to the next
-round. Otherwise it waits for the deadline, then picks the best option that no
-essential member said no to, counting a maybe as half a yes. Skipped options
-count as no answer, and anyone who voted on at least one option gets no
-reminders.
+A tapback needs no confirmation. A typed reply that isn't yes, no, or maybe gets
+"Sorry, I didn't catch that…". Typing `yes` or `no` in the group does nothing.
 
-## 6. Rounds (optional)
+A time with a yes or maybe from every essential member locks right away. A no
+from an essential member moves on to the next-best time, never one offered
+before. Otherwise the bot waits for the deadline, then locks the time if it has
+at least one yes or maybe and no essential no; if not, it moves on. People who
+voted get no reminders.
+
+## 6. Running out of times (optional)
 
 Start a new plan in the same group: `@planner drinks friday`. Then have
-everyone reply `none`.
+someone reply `no` in their private chat to each time the bot offers.
 
-**Expected:** "That one didn't work, so here are N more…" with new times that
-don't overlap the rejected ones. Rejecting 3 rounds in a row ends with a
-numbered list for the organizer, who replies with a number to lock it.
+**Expected:** each no brings everyone a private "That time didn't work for
+everyone, so how about this…" with a new time that doesn't overlap any earlier
+one. When no drinks-hours time is left, the organizer gets a numbered list in
+their private chat and replies with a number to lock it. The group is told the
+organizer is picking, then gets the locked time.
 
 ## 7. Reminders and deadlines (optional, quick version)
 
-The deadline is the sooner of 24 hours or halfway to the earliest option. To
+The deadline is the sooner of 24 hours or halfway to the proposed time. To
 see reminders in minutes instead of hours, ask for something happening soon:
 
 ```
@@ -136,8 +152,9 @@ see reminders in minutes instead of hours, ask for something happening soon:
 ```
 
 Then have one person not vote. With `SCHEDULER_INTERVAL_MS=15000`, they get up
-to 2 reminder DMs as the deadline approaches. At the deadline the bot decides
-without them and DMs them the outcome.
+to 2 private reminders as the deadline approaches. Reacting to or replying to a
+reminder counts as a vote too. At the deadline the bot decides without them and
+tells them the outcome privately.
 
 ## 8. Add the optional services
 
@@ -160,6 +177,8 @@ Each one is independent. Add it to `.env` and restart:
 | `Target not allowed for this project` | Recipient not registered under Users, or handle mismatch (use debug.photon.codes) |
 | Bot ignores `@planner …` | `BOT_NAME` doesn't match what you typed after `@` |
 | Bot says "still working on …" | A plan is already open in that group; finish voting on it first |
+| No private message with the time | That person isn't registered under Users; the group is told who couldn't be reached |
+| Bot asks "Reply to my message about the one you mean" | You're voting in two plans at once; reply to (or tapback) that plan's message instead of typing on its own |
 | Times look off by hours | Set `DEFAULT_TIMEZONE` to your IANA zone |
 
 Webhook mode (`PHOTON_INBOUND=webhook`) is for deployed servers. Set
