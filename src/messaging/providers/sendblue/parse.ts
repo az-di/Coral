@@ -1,28 +1,10 @@
+import { imessageAddress } from "../../address.ts";
+import type { InboundMessage, InboundReaction } from "../../types.ts";
+import { sendblueConfig } from "./config.ts";
+
 // Normalizes a Sendblue receive-webhook body into the shape the coordinator uses.
 // Documented fields: content, message_handle, from_number, group_id,
 // participants, is_outbound, reply_to.message_handle, thread_originator.
-
-export interface InboundReaction {
-  /** like | dislike | question | love | laugh | emphasize, or a raw emoji */
-  kind: string;
-  /** Handle of the message that was reacted to, when the payload carries it. */
-  targetHandle: string | null;
-  /** Quoted text from "Liked “…”" style fallbacks, used to find the target. */
-  quotedText: string | null;
-}
-
-export interface InboundMessage {
-  messageHandle: string;
-  from: string;
-  /** The Sendblue line that received this message (the bot itself). */
-  botNumber: string | null;
-  groupId: string | null;
-  participants: string[];
-  text: string;
-  replyToHandle: string | null;
-  reaction: InboundReaction | null;
-  isOutbound: boolean;
-}
 
 // iMessage relays tapbacks to non-reaction-aware clients as text like
 // `Liked “Option 1: Sat 7pm”`. Map those verbs to reaction kinds.
@@ -41,13 +23,14 @@ const TEXT_TAPBACK_RE = /^(liked|disliked|questioned|loved|laughed at|laughed|em
 export function parseInbound(body: Record<string, any>): InboundMessage {
   const text = String(body.content ?? "").trim();
   const replyToHandle = body.reply_to?.message_handle ?? body.thread_originator?.message_handle ?? null;
+  const bot = body.sendblue_number ?? body.to_number ?? sendblueConfig.fromNumber;
 
   return {
     messageHandle: String(body.message_handle ?? ""),
-    from: String(body.from_number ?? body.number ?? ""),
-    botNumber: body.sendblue_number ?? body.to_number ?? null,
-    groupId: body.group_id ? String(body.group_id) : null,
-    participants: Array.isArray(body.participants) ? body.participants.map(String) : [],
+    from: imessageAddress.wrap(String(body.from_number ?? body.number ?? "")),
+    botAddress: bot ? imessageAddress.wrap(String(bot)) : null,
+    groupId: body.group_id ? imessageAddress.wrap(String(body.group_id)) : null,
+    participants: Array.isArray(body.participants) ? body.participants.map((p) => imessageAddress.wrap(String(p))) : [],
     text,
     replyToHandle,
     reaction: extractReaction(body, text, replyToHandle),

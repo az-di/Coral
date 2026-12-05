@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { toInbound, type SpaceInfo } from "../src/messaging/photon.ts";
+import { toInbound, type SpaceInfo } from "../src/messaging/providers/photon/index.ts";
 import { MemoryRepo } from "../src/db/memory.ts";
 import { TemplateBrain } from "../src/llm/index.ts";
-import { ConsoleMessenger } from "../src/messaging/sendblue.ts";
+import { ConsoleMessenger } from "../src/messaging/providers/console/index.ts";
 import { parseVotes } from "../src/messaging/votes.ts";
 import { Coordinator } from "../src/plans/coordinator.ts";
 
@@ -18,10 +18,10 @@ test("text in a group maps to an inbound group message", () => {
   );
   assert.deepEqual(msg, {
     messageHandle: "m1",
-    from: "+15550000001",
-    botNumber: "+15550009999",
-    groupId: "any;+;chat123",
-    participants: ["+15550000001", "+15550000002"],
+    from: "imessage:+15550000001",
+    botAddress: "imessage:+15550009999",
+    groupId: "imessage:any;+;chat123",
+    participants: ["imessage:+15550000001", "imessage:+15550000002"],
     text: "@planner dinner",
     replyToHandle: null,
     reaction: null,

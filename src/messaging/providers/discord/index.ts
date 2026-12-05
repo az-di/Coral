@@ -1,13 +1,11 @@
 import { Client, Events, GatewayIntentBits, Partials } from "discord.js";
-import { config } from "../config.ts";
-import type { InboundMessage } from "./inbound.ts";
-import type { Messenger, SentMessage } from "./sendblue.ts";
+import { config, env } from "../../../config.ts";
+import { isMentioned } from "../../mentions.ts";
+import type { InboundHandler, InboundMessage, Messenger, Provider, ProviderDefinition, SentMessage } from "../../types.ts";
 
-// Discord adapter (discord.js gateway bot). A text channel (or thread) plays the
-// role of an iMessage group chat; a Discord user id plays the role of a phone
-// number. Ids are namespaced so they can't collide with iMessage ids and so the
-// router can tell which transport owns a send:
-//   discord:channel:<id>   discord:user:<id>
+// Discord provider (discord.js gateway bot). A text channel or thread is a group
+// chat, and members' display names fill in until someone introduces themselves.
+// Addresses: discord:channel:<id> and discord:user:<id>.
 //
 // Developer Portal → Bot, enable these privileged intents:
 //   - Message Content (read "@planner dinner next weekend")
@@ -16,8 +14,7 @@ import type { Messenger, SentMessage } from "./sendblue.ts";
 export const CHANNEL_PREFIX = "discord:channel:";
 export const USER_PREFIX = "discord:user:";
 const MAX_LEN = 2000;
-
-export const isDiscordId = (id: string) => id.startsWith(CHANNEL_PREFIX) || id.startsWith(USER_PREFIX);
+const botToken = env("DISCORD_BOT_TOKEN");
 
 export interface DiscordMessageLike {
   id: string;
@@ -26,6 +23,7 @@ export interface DiscordMessageLike {
   author: { id: string; bot?: boolean };
   /** Message id this one replies to, if any. */
   replyToId?: string | null;
+  channelName?: string | null;
   inGuild: boolean;
 }
 
@@ -42,14 +40,20 @@ export function toInbound(
   return {
     messageHandle: message.id,
     from: USER_PREFIX + message.author.id,
-    botNumber: null,
+    botAddress: null,
     groupId: message.inGuild ? CHANNEL_PREFIX + message.channelId : null,
+    groupName: message.channelName ? `#${message.channelName}` : null,
     participants,
     text: normalizeMention(message.content, botUserId),
     replyToHandle: message.replyToId ?? null,
     reaction: null,
     isOutbound: message.author.id === botUserId,
   };
+}
+
+/** A group message that addresses the bot may start a plan, so it needs the channel's member list. */
+export function needsMembers(msg: Pick<InboundMessage, "groupId" | "text">): boolean {
+  return msg.groupId !== null && isMentioned(msg.text);
 }
 
 export function reactionToInbound(
@@ -61,7 +65,7 @@ export function reactionToInbound(
     // Reactions have no id of their own; make one unique per (message, user, emoji) for dedupe.
     messageHandle: `reaction:${reaction.messageId}:${userId}:${reaction.emoji}`,
     from: USER_PREFIX + userId,
-    botNumber: null,
+    botAddress: null,
     groupId: reaction.inGuild ? CHANNEL_PREFIX + reaction.channelId : null,
     participants: [],
     text: "",
@@ -108,7 +112,7 @@ export class DiscordMessenger implements Messenger {
     return { messageHandle: await this.sendAll(user, content), groupId: null };
   }
 
-  /** Returns the id of the first chunk, which is the one tapbacks/votes attach to. */
+  /** Returns the id of the first chunk, which is the one reactions attach to. */
   private async sendAll(target: Sendable, content: string): Promise<string> {
     let first = "";
     for (const part of chunk(content)) {
@@ -120,15 +124,7 @@ export class DiscordMessenger implements Messenger {
   }
 }
 
-type InboundHandler = (msg: InboundMessage) => Promise<void>;
-
-export interface DiscordTransport {
-  messenger: DiscordMessenger;
-  listen(onMessage: InboundHandler): void;
-  stop(): Promise<void>;
-}
-
-export async function createDiscordTransport(): Promise<DiscordTransport> {
+async function connect(): Promise<Provider> {
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,
@@ -143,7 +139,7 @@ export async function createDiscordTransport(): Promise<DiscordTransport> {
   });
 
   try {
-    await client.login(config.discord.botToken);
+    await client.login(botToken);
   } catch (err) {
     throw new Error(
       `Could not log in to Discord. Check DISCORD_BOT_TOKEN and the privileged intents (Message Content, Server Members) in the Developer Portal. Cause: ${(err as Error).message}`,
@@ -162,8 +158,11 @@ export async function createDiscordTransport(): Promise<DiscordTransport> {
   };
 
   return {
+    name: "discord",
+    network: "discord",
+    capabilities: { reactions: true, collectByDm: true },
     messenger: new DiscordMessenger(client),
-    listen(onMessage) {
+    async start(onMessage) {
       console.log(`[discord] connected as ${client.user!.tag}`);
 
       client.on(Events.MessageCreate, (message) => {
@@ -177,17 +176,19 @@ export async function createDiscordTransport(): Promise<DiscordTransport> {
               content: message.content,
               author: message.author,
               replyToId: message.reference?.messageId ?? null,
+              channelName: message.inGuild() ? message.channel.name : null,
               inGuild,
             },
             botId,
           );
           // Membership is only needed when a plan starts, so skip the fetch otherwise.
-          if (inGuild && /^@\S/.test(inbound.text) && inbound.text.includes(`@${config.botName}`)) {
+          if (message.inGuild() && needsMembers(inbound)) {
             const members = await message.guild.members.fetch();
             const visible = members.filter(
               (m) => !m.user.bot && message.channel.permissionsFor(m)?.has("ViewChannel"),
             );
             inbound.participants = [...visible.keys()].map((id) => USER_PREFIX + id);
+            inbound.names = Object.fromEntries(visible.map((m) => [USER_PREFIX + m.id, m.displayName]));
           }
           return inbound;
         });
@@ -215,3 +216,10 @@ export async function createDiscordTransport(): Promise<DiscordTransport> {
     stop: () => client.destroy(),
   };
 }
+
+export const discordProvider: ProviderDefinition = {
+  name: "discord",
+  network: "discord",
+  isConfigured: () => Boolean(botToken),
+  create: connect,
+};

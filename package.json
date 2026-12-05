@@ -2,7 +2,7 @@
   "name": "dh-next",
   "version": "0.1.0",
   "private": true,
-  "description": "Group-chat planning agent: @mention the bot in an iMessage group and it finds a time that works for everyone.",
+  "description": "Group-chat planning agent: @mention the bot in a group chat and it finds a time that works for everyone.",
   "type": "module",
   "engines": {
     "node": ">=22.18"
@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node src/index.ts",
     "dev": "node --env-file-if-exists=.env --watch src/index.ts",
-    "mock": "MESSAGING_PROVIDER=mock node --env-file-if-exists=.env --watch src/index.ts",
+    "mock": "MESSAGING_PROVIDERS=mock node --env-file-if-exists=.env --watch src/index.ts",
     "test": "node --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },

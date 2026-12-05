@@ -12,7 +12,7 @@ export type MemberRole = "essential" | "optional";
 
 export interface User {
   id: string;
-  phone: string; // E.164, the primary key we get from Sendblue
+  address: string; // network-prefixed id, see messaging/address.ts
   name: string | null;
   timezone: string | null;
   createdAt: string;
@@ -43,7 +43,9 @@ export interface ParsedRequest {
 
 export interface Plan {
   id: string;
-  groupId: string; // Sendblue group id
+  groupId: string; // network-prefixed group chat id
+  /** The chat's display name, like "#friends", when the network has one. */
+  groupName: string | null;
   organizerId: string;
   status: PlanStatus;
   round: number; // 1..MAX_ROUNDS
@@ -71,6 +73,11 @@ export interface PendingRole {
   candidates: string[]; // user ids
 }
 
+export interface TimeWindow {
+  start: string; // UTC ISO
+  end: string;
+}
+
 export interface PlanMember {
   planId: string;
   userId: string;
@@ -81,6 +88,8 @@ export interface PlanMember {
   timedOut: boolean;
   /** Round in which they got a nudge about the leading option (at most one per round). */
   nudgedRound: number | null;
+  /** Times they said work, when asked by DM. Null: no answer yet. Empty: nothing works. */
+  statedAvailability: TimeWindow[] | null;
 }
 
 export interface CandidateSlot {

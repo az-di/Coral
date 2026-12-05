@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import type Anthropic from "@anthropic-ai/sdk";
 import { MemoryRepo } from "../src/db/memory.ts";
 import { ClaudeBrain } from "../src/llm/claude.ts";
-import { parseInbound } from "../src/messaging/inbound.ts";
-import { ConsoleMessenger } from "../src/messaging/sendblue.ts";
+import { parseInbound } from "../src/messaging/providers/sendblue/parse.ts";
+import { ConsoleMessenger } from "../src/messaging/providers/console/index.ts";
 import { Coordinator } from "../src/plans/coordinator.ts";
 
 const TZ = "America/Los_Angeles";
@@ -84,7 +84,7 @@ test("one Claude call when the rules aren't sure, mapped by kind", async () => {
     const { brain, calls } = fakeClient(output);
     assert.deepEqual(await brain.interpret(text, opts), expected, text);
     assert.equal(calls.parse.length, 1, text);
-    assert.equal(calls.parse[0].model, "claude-opus-5-5");
+    assert.equal(calls.parse[0].model, "claude-sonnet-5-5");
     assert.equal(calls.parse[0].output_config.effort, "low");
   }
 });
