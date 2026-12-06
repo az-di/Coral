@@ -65,6 +65,7 @@ export function createMockRouter(deps: MockDemoDeps): Router {
       status: plan.status,
       round: plan.round,
       activity: plan.request.activity,
+      durationConfirmed: plan.request.durationConfirmed ?? false,
       deadline: plan.deadline,
       lockedLabel: locked ? label(locked) : null,
       optionalPhones: members.filter((m) => m.role === "optional").map((m) => repo.users.get(m.userId)?.address),

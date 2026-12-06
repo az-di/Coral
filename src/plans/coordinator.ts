@@ -20,6 +20,7 @@ import type {
   User,
   Vote,
 } from "../types.ts";
+import { formatDuration, parseDurationReply } from "./duration.ts";
 import { KeyedLock } from "./lock.ts";
 import { mergePreferences, describeUpdate } from "./preferences.ts";
 import { isSelf, parseNameIntro, resolveName, type RoleStatement } from "./roles.ts";
@@ -43,6 +44,11 @@ export interface CoordinatorDeps {
   loadAvailability?: typeof loadAvailability;
   /** What the network behind a group chat can do. Defaults to emoji votes in the group. */
   capabilities?: (groupId: string) => Capabilities | undefined;
+  /**
+   * When a request doesn't say how long, ask the organizer to confirm the guessed
+   * length before proposing (default true). Tests about other things turn it off.
+   */
+  askDuration?: boolean;
 }
 
 const DEFAULT_CAPABILITIES: Capabilities = { reactions: true };
@@ -61,6 +67,7 @@ export class Coordinator {
   private calendarsEnabled: boolean;
   private loadAvailability: typeof loadAvailability;
   private capabilitiesOf: (groupId: string) => Capabilities;
+  private askDuration: boolean;
   private lock = new KeyedLock();
 
   constructor(deps: CoordinatorDeps) {
@@ -72,6 +79,7 @@ export class Coordinator {
     this.calendarsEnabled = deps.calendarsEnabled ?? hasGoogle();
     this.loadAvailability = deps.loadAvailability ?? loadAvailability;
     this.capabilitiesOf = (groupId) => deps.capabilities?.(groupId) ?? DEFAULT_CAPABILITIES;
+    this.askDuration = deps.askDuration ?? true;
   }
 
   // ───────────────────────────── inbound ─────────────────────────────
@@ -87,6 +95,9 @@ export class Coordinator {
     await this.lock.run(groupId, async () => {
       const sender = await this.repo.upsertUserByAddress(msg.from);
       const open = await this.repo.getOpenPlanForGroup(groupId);
+
+      // The organizer's answer to "how long should it take?", with or without an @mention.
+      if (open && this.awaitingDuration(open) && sender.id === open.organizerId && (await this.handleDurationAnswer(open, msg))) return;
 
       if (!msg.reaction && isMentioned(msg.text)) {
         const text = stripMention(msg.text);
@@ -250,11 +261,24 @@ export class Coordinator {
     });
     if (roles.question) await this.say(groupId, roles.question);
 
-    if (unconnected.length === 0) {
+    // No length in the request: guess the activity's usual one and check it with the organizer.
+    const askDuration = this.askDuration && !request.durationConfirmed;
+    if (askDuration) {
+      await this.say(groupId, {
+        kind: "duration_check",
+        organizerName: displayName(organizer),
+        activity: request.activity,
+        guessLabel: formatDuration(request.durationMinutes),
+        reactions: this.capabilitiesOf(groupId).reactions,
+      });
+    }
+
+    if (unconnected.length === 0 && !askDuration) {
       await this.proposeRound(plan, "confident");
       return;
     }
-    // Give people a few minutes to connect calendars; the scheduler proposes after.
+    // Give people a few minutes to connect calendars (and the organizer to answer);
+    // the scheduler proposes with the guessed length if they don't.
     const unreachable: string[] = [];
     for (const user of unconnected) {
       const sent = await this.sayDirect(user.address, {
@@ -269,6 +293,67 @@ export class Coordinator {
     await this.repo.updatePlan(plan.id, {
       deadline: new Date(this.now().getTime() + COLLECTING_GRACE_MS).toISOString(),
     });
+  }
+
+  // ──────────────────────────── duration ─────────────────────────────
+
+  /** The bot asked the organizer how long it should take, and no time has gone out yet. */
+  private awaitingDuration(plan: Plan): boolean {
+    return this.askDuration && plan.status === "collecting" && !plan.request.durationConfirmed;
+  }
+
+  /**
+   * The organizer's reply to the length question: "sounds good" or 👍 keeps the
+   * guess, "3 hours" / "3" / "longer" changes it. Returns false when the message
+   * isn't about the length, so it's handled as usual.
+   */
+  private async handleDurationAnswer(plan: Plan, msg: InboundMessage): Promise<boolean> {
+    const current = plan.request.durationMinutes;
+    if (msg.reaction) {
+      const vote = parseVotes(msg)[0]?.vote;
+      if (vote === "yes") {
+        await this.applyDuration(plan, current);
+        return true;
+      }
+      if (vote === "no") {
+        await this.say(plan.groupId, { kind: "duration_unclear", activity: plan.request.activity, guessLabel: formatDuration(current) });
+        return true;
+      }
+      return false;
+    }
+    const text = isMentioned(msg.text) ? stripMention(msg.text) : msg.text;
+    const reply = parseDurationReply(text, current);
+    if (!reply) return false;
+    await this.applyDuration(plan, reply.kind === "set" ? reply.minutes : current);
+    return true;
+  }
+
+  /** Saves the confirmed length, and proposes now unless calendars are still being connected. */
+  private async applyDuration(plan: Plan, minutes: number): Promise<void> {
+    const old = plan.request.durationMinutes;
+    const request: ParsedRequest = { ...plan.request, durationMinutes: minutes, durationConfirmed: true };
+    // "Dinner at 8" covered 8 until the guessed end; move the end with the new length.
+    const { preferredStartHour: from, preferredEndHour: to } = request;
+    if (request.timeRequested && from !== null && to !== null && Math.abs((to - from) * 60 - old) < 1) {
+      request.preferredEndHour = from + minutes / 60;
+    }
+    await this.repo.updatePlan(plan.id, { request });
+    await this.say(plan.groupId, {
+      kind: "duration_set",
+      activity: request.activity,
+      label: formatDuration(minutes),
+      changed: minutes !== old,
+    });
+    if (await this.calendarsSettled(plan)) await this.proposeRound({ ...plan, request }, "confident");
+  }
+
+  /** Nobody in the plan still has a calendar to connect. */
+  private async calendarsSettled(plan: Plan): Promise<boolean> {
+    if (!this.calendarsEnabled) return true;
+    for (const m of await this.repo.listMembers(plan.id)) {
+      if (!(await this.repo.getCalendarConnection(m.userId))) return false;
+    }
+    return true;
   }
 
   // ───────────────────────────── roles ───────────────────────────────
@@ -324,6 +409,15 @@ export class Coordinator {
       if (answer) statements = [answer];
     }
     if (statements.length === 0) {
+      // Still waiting on the length: say again what's needed rather than "busy".
+      if (sender.id === plan.organizerId && this.awaitingDuration(plan)) {
+        await this.say(plan.groupId, {
+          kind: "duration_unclear",
+          activity: plan.request.activity,
+          guessLabel: formatDuration(plan.request.durationMinutes),
+        });
+        return;
+      }
       await this.say(plan.groupId, { kind: "already_open", activity: plan.request.activity });
       return;
     }

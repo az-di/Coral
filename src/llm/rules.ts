@@ -1,4 +1,5 @@
 import type { ParsedRequest } from "../types.ts";
+import { statedDuration } from "../plans/duration.ts";
 import { localParts, startOfLocalDay, zonedTimeToUtc } from "../time.ts";
 
 // Rule-based request parser. Handles the common phrasings well enough for a
@@ -99,17 +100,20 @@ export function parseRequestWithRules(
 
   // Slots outside the preferred hours are never proposed, so an explicit ask
   // ("at 4pm", "in the morning") replaces the activity's usual hours.
-  const asked = requestedHours(t, defaults);
+  const stated = statedDuration(t);
+  const durationMinutes = stated ?? defaults.durationMinutes;
+  const asked = requestedHours(t, defaults, durationMinutes);
   // "Drinks at 11pm" runs past midnight: let the window cover the end of it.
   if (asked && asked.to > 24) end = new Date(end.getTime() + (asked.to - 24) * 3_600_000);
   return {
     activity,
     windowStart: start.toISOString(),
     windowEnd: end.toISOString(),
-    durationMinutes: defaults.durationMinutes,
+    durationMinutes,
     preferredStartHour: asked?.from ?? defaults.preferredStartHour,
     preferredEndHour: asked?.to ?? defaults.preferredEndHour,
     ...(asked && { timeRequested: true }),
+    ...(stated !== null && { durationConfirmed: true }),
   };
 }
 
@@ -123,8 +127,8 @@ const DAY_PARTS: [RegExp, { from: number; to: number }][] = [
 const CLOCK_TIME = /\b(?:at|around)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:ish)?\b|\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/;
 
 /** Local hours the request explicitly asks for, or null to use the activity's usual hours. */
-function requestedHours(t: string, defaults: ActivityDefaults): { from: number; to: number } | null {
-  const duration = defaults.durationMinutes / 60;
+function requestedHours(t: string, defaults: ActivityDefaults, durationMinutes: number): { from: number; to: number } | null {
+  const duration = durationMinutes / 60;
   const m = CLOCK_TIME.exec(t);
   if (m) {
     const hour = Number(m[1] ?? m[4]);
@@ -135,9 +139,10 @@ function requestedHours(t: string, defaults: ActivityDefaults): { from: number; 
       if (meridiem) {
         h = (hour % 12) + (meridiem === "pm" ? 12 : 0);
       } else {
-        // "dinner at 8" is 8 PM, "breakfast at 8" is 8 AM: take whichever fits the activity.
+        // "dinner at 8" is 8 PM, "breakfast at 8" is 8 AM: take whichever starts in the activity's hours
+        // (a long one may run past them: "dinner at 8 for 3 hours").
         const { preferredStartHour: from, preferredEndHour: to } = defaults;
-        const fits = [hour % 12, (hour % 12) + 12].find((c) => from !== null && to !== null && c >= from && c + duration <= to);
+        const fits = [hour % 12, (hour % 12) + 12].find((c) => from !== null && to !== null && c >= from && c < to);
         h = fits ?? (hour < 8 ? hour + 12 : hour);
       }
       // Snap to the half-hour grid slots are proposed on.
@@ -156,6 +161,7 @@ const KNOWN_REQUEST_WORDS = new Set(
     "today tonight tomorrow weekend week next this sometime morning afternoon evening",
     "lets let's let us we should could get grab go do have some a an the for on at around in plan hang hangout",
     "out meet up catch together please maybe am pm ish",
+    "hour hours hr hrs minute minutes min mins",
     ...DAY_NAMES,
   ]
     .join(" ")

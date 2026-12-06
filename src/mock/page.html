@@ -1094,7 +1094,8 @@
       return;
     }
     const status = el("div", "status");
-    status.append(el("span", "pill " + p.status, STATUS[p.status] ?? p.status));
+    const label = p.status === "collecting" && !p.durationConfirmed ? "Checking how long" : STATUS[p.status];
+    status.append(el("span", "pill " + p.status, label ?? p.status));
     status.append(el("span", "activity", p.activity));
     if (p.status === "proposed") status.append(el("span", "muted", `Round ${p.round}`));
     box.append(status);

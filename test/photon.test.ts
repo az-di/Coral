@@ -89,7 +89,7 @@ test("testing guide voting walkthrough: a no moves on, and the second lunch time
     brain: new TemplateBrain(),
     now: () => new Date("2026-10-25T17:00:00Z"),
     timezone: "America/Los_Angeles",
-    calendarsEnabled: false,
+    calendarsEnabled: false, askDuration: false,
   });
   const ME = "+15550000001";
   const FRIEND = "+15550000002";

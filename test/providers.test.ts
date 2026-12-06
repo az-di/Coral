@@ -133,7 +133,7 @@ async function startWith(telegram: ReturnType<typeof fakeTelegram>, calendarsEna
     brain: new TemplateBrain(),
     now: () => new Date("2026-10-28T17:00:00Z"),
     timezone: "America/Los_Angeles",
-    calendarsEnabled,
+    calendarsEnabled, askDuration: false,
     capabilities: (id) => router.capabilities(id),
   });
   const onMessage: InboundHandler = withDedupe((msg) => coordinator.handleInbound(msg));

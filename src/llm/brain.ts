@@ -15,6 +15,12 @@ export interface SlotView {
 
 export type BotMessage =
   | { kind: "ack"; activity: string; windowLabel: string; unconnectedNames: string[]; optionalNames?: string[] }
+  /** To the organizer, in the group: the guessed length, to confirm or correct before any time is proposed. */
+  | { kind: "duration_check"; organizerName: string; activity: string; guessLabel: string; reactions?: boolean }
+  /** The organizer's answer was taken: `changed` when they gave a new length. */
+  | { kind: "duration_set"; activity: string; label: string; changed: boolean }
+  /** The organizer @mentioned the bot while it waits on the length, but said no length. */
+  | { kind: "duration_unclear"; activity: string; guessLabel: string }
   | { kind: "connect_calendar"; name: string | null; url: string; activity: string }
   /** The calendar link couldn't be delivered privately. Personal links are never posted to the group. */
   | { kind: "dm_failed"; names: string[] }

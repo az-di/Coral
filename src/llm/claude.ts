@@ -43,6 +43,9 @@ const InterpretSchema = z.object({
         .nullable()
         .describe("Local hour it must end by: asked-for start + duration (may pass 24 after midnight), else when the activity usually ends. Null if neither."),
       time_requested: z.boolean().describe("True only if the message names a specific time or part of day."),
+      duration_stated: z
+        .boolean()
+        .describe("True only if the message says how long it should take ('a 3 hour hike', 'coffee for 30 min'). Otherwise duration_minutes is a guess the bot confirms with the organizer."),
     })
     .nullable()
     .describe("new_request only."),
@@ -127,6 +130,7 @@ function toRequest(out: NonNullable<Interpreted["request"]>, opts: { now: Date; 
     preferredStartHour: out.preferred_start_hour,
     preferredEndHour: out.preferred_end_hour,
     ...(out.time_requested && { timeRequested: true }),
+    ...(out.duration_stated && { durationConfirmed: true }),
   };
 }
 
@@ -226,6 +230,8 @@ export class ClaudeBrain implements Brain {
     if (
       message.kind === "organizer_pick" ||
       message.kind === "role_question" ||
+      message.kind === "duration_check" ||
+      message.kind === "duration_unclear" ||
       message.kind === "preferences_saved"
     ) {
       return draft;

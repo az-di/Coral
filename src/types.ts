@@ -39,6 +39,11 @@ export interface ParsedRequest {
   preferredEndHour: number | null;
   /** The request named a time ("drinks at 11pm"), so its hours skip the 8 AM–11 PM limit. */
   timeRequested?: boolean;
+  /**
+   * The request said how long ("a 3 hour hike"), or the organizer confirmed the
+   * length. Until then `durationMinutes` is a guess the bot asks about.
+   */
+  durationConfirmed?: boolean;
 }
 
 export interface Plan {

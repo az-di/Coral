@@ -8,6 +8,11 @@ thumbs-up / thumbs-down / question-mark reaction or a yes / no / maybe reply. If
 the time doesn't work, everyone privately gets the next-best one. The group chat
 only sees the start of the plan and the locked-in time.
 
+If the request doesn't say how long ("dinner next weekend"), the bot guesses
+from the activity (dinner about 2 hours, lunch 90 minutes) and asks the
+organizer in the group before proposing anything. They can keep the guess or
+give a different length.
+
 ## How a plan flows
 
 ```
@@ -15,6 +20,8 @@ only sees the start of the plan and the locked-in time.
         │
         ▼
  collecting ── group: "On it!"; DMs: "connect your calendar" links, wait ≤10 min
+        │       no length in the request: the organizer is asked to confirm a guess
+        │       ("how long should dinner take? I'm guessing about 2 hours"), see below
         │
         ▼
  proposed (round 1) ── one time, DMed to each member
@@ -37,6 +44,15 @@ or plain text in the DM when the person has only one plan waiting on them. A vot
 on a time from an earlier round gets the current time back instead. Votes typed in
 the group chat are ignored. If the bot can't DM someone, the group is told once,
 and that person is left out of the vote.
+
+The length question goes to the organizer in the group. They answer with or
+without an @mention: "sounds good", "yes", or a 👍 on the question keeps the
+guess; "3 hours", "90 min", "an hour and a half", or a bare "3" sets a new one;
+"longer" adds an hour and "shorter" takes off 30 minutes. Only the organizer's
+answer counts. Once it's answered, times go out right away (unless calendars are
+still being connected). With no answer, the guess is used when the 10-minute
+wait ends. A request that already says how long ("a 3 hour hike saturday")
+skips the question.
 
 Quorum defaults to everyone. The organizer can mark people optional or required
 by name, when starting the plan or any time after: `@planner dinner next weekend,
@@ -148,7 +164,9 @@ otherwise templates. The page follows the system light/dark setting.
 Suggested demo script:
 
 1. As Maya, send `@planner dinner next weekend` in the group. The bot says
-   it's on it, and everyone gets Sat 6:00 PM in their private thread.
+   it's on it and asks Maya how long dinner should take, guessing about 2 hours.
+   Reply `sounds good` as Maya, and everyone gets Sat 6:00 PM in their private
+   thread. (Reply `3 hours` instead to see a different length.)
 2. Switch to Sam and open **Private with Planner**. Thumbs-down the time. An
    essential "no" starts round 2 right away, and everyone privately gets
    Sat 8:00–10:00 PM. It never re-offers a time and never goes outside dinner
@@ -165,7 +183,7 @@ A text channel or thread acts as the group chat, and everyone who can see the
 channel joins the plan. Planning works the same as on iMessage: the bot DMs each
 member the proposed time, people vote in that DM with 👍 / 👎 / ❓ reactions or
 replies, and a "no" DMs everyone the next time. The channel only gets the
-"On it!" message and the locked time. Calendar links and reminders are DMs too.
+"On it!" message, the length question to the organizer, and the locked time. Calendar links and reminders are DMs too.
 
 1. In the [Developer Portal](https://discord.com/developers/applications), create an
    application and add a bot. Under **Bot**, enable the **Message Content** and

@@ -18,7 +18,7 @@ const CARA = "imessage:+15550000003";
 const GROUP = imessageAddress.wrap(GROUP_ID);
 const number = imessageAddress.unwrap;
 
-function setup() {
+function setup({ askDuration = false } = {}) {
   const repo = new MemoryRepo();
   const messenger = new ConsoleMessenger();
   let now = new Date("2026-10-28T17:00:00Z"); // Wed 10:00 PDT
@@ -28,7 +28,7 @@ function setup() {
     brain: new TemplateBrain(),
     now: () => now,
     timezone: "America/Los_Angeles",
-    calendarsEnabled: false,
+    calendarsEnabled: false, askDuration,
   });
   let seq = 0;
   const send = (from: string, content: string, extra: Record<string, unknown> = {}) =>
@@ -195,7 +195,7 @@ test("\"tomorrow\" uses the real date when no clock is injected", async () => {
     messenger,
     brain: new TemplateBrain(),
     timezone: "America/Los_Angeles",
-    calendarsEnabled: false,
+    calendarsEnabled: false, askDuration: false,
   });
   await coordinator.handleInbound(
     parseInbound({ content: "@planner drinks at 11pm tomorrow", from_number: number(ALICE), group_id: GROUP_ID, participants: [number(ALICE), number(BOB)], message_handle: "real-1" }),
@@ -263,6 +263,82 @@ test("chatter and second requests are handled politely", async () => {
   await send(ALICE, "@planner dinner next weekend");
   await send(BOB, "@planner drinks friday");
   assert.match(messenger.outbox.at(-1)!.content, /still working on dinner/);
+});
+
+// ─── how long it takes ───
+
+const groupSays = (m: ConsoleMessenger) => m.outbox.filter((o) => o.kind === "group").map((o) => o.content);
+const slotMinutes = (s: { start: string; end: string }) => (Date.parse(s.end) - Date.parse(s.start)) / 60_000;
+
+test("with no length in the request, the organizer is asked to confirm a guess before any time goes out", async () => {
+  const { repo, messenger, send, plan } = setup({ askDuration: true });
+  await send(ALICE, "@planner dinner next weekend");
+  assert.equal((await plan()).status, "collecting");
+  assert.equal(proposals(messenger).length, 0, "nothing proposed yet");
+  assert.match(groupSays(messenger).at(-1)!, /^…0001, how long should dinner take\? I'm guessing about 2 hours\. Reply 👍 or "sounds good"/);
+
+  // Someone else's reply isn't the answer, and neither is the organizer's unrelated chatter.
+  await send(BOB, "3 hours");
+  await send(ALICE, "can't wait!");
+  assert.equal((await plan()).request.durationConfirmed, undefined);
+
+  await send(ALICE, "make it 3 hours");
+  const p = await plan();
+  assert.deepEqual([p.request.durationMinutes, p.request.durationConfirmed, p.status], [180, true, "proposed"]);
+  assert.ok(groupSays(messenger).includes("Got it, I'll plan 3 hours for dinner."));
+  assert.equal(slotMinutes(repo.slots[0]), 180, "the proposed time is the new length");
+  assert.equal(proposals(messenger).length, 3);
+});
+
+test("a 👍 on the question, or \"sounds good\", keeps the guess", async () => {
+  for (const answer of [{ content: "", reaction: "like" }, { content: "sounds good" }]) {
+    const { repo, messenger, send, plan } = setup({ askDuration: true });
+    await send(ALICE, "@planner lunch tomorrow");
+    const question = messenger.outbox.at(-1)!;
+    const { content, ...extra } = answer;
+    await send(ALICE, content, extra.reaction ? { reaction: extra.reaction, reply_to: { message_handle: question.messageHandle } } : {});
+    assert.equal((await plan()).status, "proposed");
+    assert.equal(slotMinutes(repo.slots[0]), 90);
+    assert.ok(groupSays(messenger).includes("Great, 90 minutes for lunch it is."));
+  }
+});
+
+test("an @mention without a length asks again; \"longer\" adds an hour", async () => {
+  const { messenger, send, plan } = setup({ askDuration: true });
+  await send(ALICE, "@planner dinner next weekend");
+  await send(ALICE, "@planner hmm not sure");
+  assert.match(groupSays(messenger).at(-1)!, /^How long should dinner take\? Reply with a length like "90 minutes"/);
+  await send(ALICE, "@planner a bit longer");
+  assert.equal((await plan()).request.durationMinutes, 180);
+});
+
+test("with no answer, the guess is used once the grace period ends", async () => {
+  const { coordinator, messenger, send, plan, advance } = setup({ askDuration: true });
+  await send(ALICE, "@planner dinner next weekend");
+  advance(11 * 60_000);
+  await coordinator.tick();
+  const p = await plan();
+  assert.equal(p.status, "proposed");
+  assert.equal(p.request.durationMinutes, 120);
+  assert.equal(proposals(messenger).length, 3);
+  await send(ALICE, "3 hours");
+  assert.equal((await plan()).request.durationMinutes, 120, "too late: the times already went out");
+});
+
+test("a request that says how long isn't asked about", async () => {
+  const { repo, messenger, send, plan } = setup({ askDuration: true });
+  await send(ALICE, "@planner a 4 hour hike saturday");
+  assert.equal((await plan()).status, "proposed");
+  assert.ok(!groupSays(messenger).some((t) => /how long should/.test(t)));
+  assert.equal(slotMinutes(repo.slots[0]), 240);
+});
+
+test("a new length moves the end of an asked-for time with it", async () => {
+  const { send, plan } = setup({ askDuration: true });
+  await send(ALICE, "@planner dinner at 8 tomorrow");
+  assert.deepEqual([(await plan()).request.preferredStartHour, (await plan()).request.preferredEndHour], [20, 22]);
+  await send(ALICE, "3");
+  assert.deepEqual([(await plan()).request.preferredStartHour, (await plan()).request.preferredEndHour], [20, 23]);
 });
 
 test("a DM gets a how-to reply instead of starting a plan", async () => {

@@ -129,7 +129,7 @@ test('round-trips for "@planner dinner next weekend": no parse call, only the tw
   const { brain, calls } = fakeClient();
   const repo = new MemoryRepo();
   const messenger = new ConsoleMessenger();
-  const coordinator = new Coordinator({ repo, messenger, brain, now: () => now, timezone: TZ, calendarsEnabled: false });
+  const coordinator = new Coordinator({ repo, messenger, brain, now: () => now, timezone: TZ, calendarsEnabled: false, askDuration: false });
   await coordinator.handleInbound(
     parseInbound({
       content: "@planner dinner next weekend",

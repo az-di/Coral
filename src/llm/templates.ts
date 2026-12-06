@@ -20,6 +20,12 @@ export function renderTemplate(m: BotMessage): string {
       }
       return text;
     }
+    case "duration_check":
+      return `${m.organizerName}, how long should ${m.activity} take? I'm guessing about ${m.guessLabel}. Reply ${m.reactions === false ? "" : "👍 or "}"sounds good" to keep that, or with a different length like "3 hours", and I'll find times.`;
+    case "duration_set":
+      return m.changed ? `Got it, I'll plan ${m.label} for ${m.activity}.` : `Great, ${m.label} for ${m.activity} it is.`;
+    case "duration_unclear":
+      return `How long should ${m.activity} take? Reply with a length like "90 minutes" or "3 hours", or "sounds good" for about ${m.guessLabel}.`;
     case "connect_calendar":
       return `Hi${m.name ? ` ${m.name}` : ""}! Your group is planning ${m.activity}. Connect your calendar so I can skip times you're busy (I only see free/busy, never event details): ${m.url}`;
     case "dm_failed":
