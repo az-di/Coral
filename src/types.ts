@@ -43,6 +43,8 @@ export interface FollowUp {
   suggestion: (TimeWindow & { suggestedBy: string }) | null;
   /** The organizer said yes: the next round is looked for in this window. */
   accepted: TimeWindow | null;
+  /** Set when the suggestion came while a round was open: that round's deadline, to resume at if the organizer says no. */
+  resumeDeadline: string | null;
 }
 
 export type Vote = "yes" | "no" | "maybe";

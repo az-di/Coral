@@ -255,7 +255,8 @@ export function readConstraint(
       offsets.push(base, base + 1);
     }
     DAY_NAMES.forEach((d, i) => {
-      if (new RegExp(`\\b${d}\\b`).test(c)) offsets.push(dayOffsetFor(i, new RegExp(`\\bnext ${d}\\b`).test(c), now, timezone, window));
+      // "Saturdays" (a standing "no" to the day) means the Saturday in question.
+      if (new RegExp(`\\b${d}s?\\b`).test(c)) offsets.push(dayOffsetFor(i, new RegExp(`\\bnext ${d}\\b`).test(c), now, timezone, window));
     });
     return [...new Set(offsets)].filter((o) => o >= 0);
   };
@@ -289,7 +290,7 @@ export function readConstraint(
     .replace(/[.,!?;:]/g, " ")
     .split(/\s+/)
     .filter(Boolean);
-  const understood = words.every((w) => CONSTRAINT_WORDS.has(w));
+  const understood = words.every((w) => CONSTRAINT_WORDS.has(w) || DAY_NAMES.includes(w.replace(/s$/, "")));
   return { windows, confident: understood && !ambiguous && !unreadClock };
 }
 

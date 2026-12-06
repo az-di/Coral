@@ -12,7 +12,7 @@ export const config = {
   defaultTimezone: env("DEFAULT_TIMEZONE", "America/Los_Angeles"),
   schedulerIntervalMs: Number(env("SCHEDULER_INTERVAL_MS", "60000")),
   /** After an essential "no", how long to wait for a better time. 0 skips the question. */
-  followUpWaitMinutes: Number(env("FOLLOW_UP_WAIT_MINUTES", "30")),
+  followUpWaitMinutes: Number(env("FOLLOW_UP_WAIT_MINUTES", "0")),
 
   /** Provider names to run (see messaging/registry.ts). Empty = every provider with credentials. */
   messagingProviders: (env("MESSAGING_PROVIDERS") || env("MESSAGING_PROVIDER"))

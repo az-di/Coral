@@ -24,6 +24,7 @@ import type {
   Vote,
 } from "../types.ts";
 import { EVERYONE } from "../types.ts";
+import { readConstraint } from "../llm/rules.ts";
 import { formatDuration, parseDurationReply } from "./duration.ts";
 import { KeyedLock } from "./lock.ts";
 import { mergePreferences, describeUpdate } from "./preferences.ts";
@@ -133,11 +134,11 @@ export class Coordinator {
           return;
         }
         const { request: withoutPhones, optionalPhones } = extractOptional(text);
-        const meaning = await this.brain.interpret(withoutPhones, {
-          now: this.now(),
-          timezone: this.timezone,
-          window: open ? planWindow(open) : undefined,
-        });
+        // While a plan is open, "I can't do Saturdays" is about that plan's Saturday, not a standing preference.
+        const scoped = open ? readConstraint(withoutPhones, { now: this.now(), timezone: this.timezone, window: planWindow(open) }) : null;
+        const meaning = scoped?.windows.length
+          ? ({ kind: "constraint", windows: scoped.windows } as const)
+          : await this.brain.interpret(withoutPhones, { now: this.now(), timezone: this.timezone, window: open ? planWindow(open) : undefined });
         switch (meaning.kind) {
           case "preference":
             await this.savePreferences(groupId, sender, meaning.update);
@@ -861,7 +862,7 @@ export class Coordinator {
     await this.repo.updatePlan(plan.id, {
       status: "asking",
       deadline: deadline.toISOString(),
-      followUp: { askedIds, pendingIds: askedIds, suggestion: null, accepted: null },
+      followUp: { askedIds, pendingIds: askedIds, suggestion: null, accepted: null, resumeDeadline: null },
     });
     for (const id of askedIds) {
       const user = await this.repo.getUser(id);
@@ -893,11 +894,16 @@ export class Coordinator {
         }
         await this.endFollowUp(plan, window);
       } else if (answer === "no") {
-        await this.endFollowUp(plan, null);
+        await (follow.resumeDeadline ? this.resumeRound(plan) : this.endFollowUp(plan, null));
       }
       return;
     }
 
+    if (follow.resumeDeadline && sender.id !== plan.organizerId) {
+      // The round is still open while the organizer decides, so votes still count.
+      await this.handleVotes(plan, sender, msg, await this.repo.listSlots(plan.id, plan.round));
+      return;
+    }
     if (!follow.askedIds.includes(sender.id)) {
       // Another essential member who says no while we wait gets the same question.
       const member = (await this.repo.listMembers(plan.id)).find((m) => m.userId === sender.id);
@@ -1048,30 +1054,88 @@ export class Coordinator {
   }
 
   /**
-   * A DM that isn't a plain vote, with "stop" optionally in front ("stop, Friday works"):
-   * a time that works (overlapping this round's time) is a yes, and a "can't" that
-   * covers this round's time is a no that's kept for the plan. Returns false otherwise.
+   * A DM that isn't a plain vote, with "stop" optionally in front ("stop, Friday works").
+   * - A time that works and overlaps this round's time is a yes.
+   * - A "can't" is a constraint: saved for the plan. With a "no" (or a "no" at the start, as in
+   *   "no, I can't do Saturdays"), it's also a no on this round, which ends it.
+   * - A time that doesn't overlap this round is a suggestion: the organizer decides yes or no,
+   *   and the round stays open while they do.
+   * Returns false for anything else.
    */
   private async readDmAsVote(plan: Plan, voter: User, msg: InboundMessage, slots: CandidateSlot[]): Promise<boolean> {
     const slot = slots[0];
     if (!slot) return false;
     const text = msg.text.replace(/^stop[,.!]?\s+/i, "").trim();
-    const meaning = await this.brain.interpret(text, { now: this.now(), timezone: this.timezone, window: planWindow(plan) });
+    // Inside a plan, "I can't do Saturdays" is about this plan's Saturday, not a standing preference.
+    const scoped = readConstraint(text, { now: this.now(), timezone: this.timezone, window: planWindow(plan) });
+    const meaning = scoped.windows.length
+      ? ({ kind: "constraint", windows: scoped.windows } as const)
+      : await this.brain.interpret(text, { now: this.now(), timezone: this.timezone, window: planWindow(plan) });
     const overlaps = (start: string, end: string) => Date.parse(start) < Date.parse(slot.end) && Date.parse(slot.start) < Date.parse(end);
-    if (meaning.kind === "request" && overlaps(meaning.request.windowStart, meaning.request.windowEnd) && /\b(works|good|fine|yes|sounds good|i'm in|im in|down)\b/i.test(text)) {
+    const saysNo = /^\s*(no|nope|nah)\b/i.test(text);
+
+    if (meaning.kind === "request" && overlaps(meaning.request.windowStart, meaning.request.windowEnd)) {
+      if (!/\b(works|good|fine|yes|sounds good|i'm in|im in|down)\b/i.test(text)) return false;
       await this.repo.recordVote(plan.id, slot.id, voter.id, "yes");
       await this.sayDirect(voter.address, { kind: "vote_noted", activity: plan.request.activity, slotLabel: this.slotLabel(slot, plan), vote: "yes" });
       await this.advance(plan, false);
       return true;
     }
-    if (meaning.kind === "constraint" && meaning.windows.some((w) => overlaps(w.start, w.end))) {
-      await this.repo.recordVote(plan.id, slot.id, voter.id, "no");
+    if (meaning.kind === "request") return this.suggestWhileOpen(plan, voter, meaning.request);
+    if (meaning.kind === "constraint") {
       await this.saveConstraints(plan.id, voter, meaning.windows);
+      const hit = meaning.windows.some((w) => overlaps(w.start, w.end));
+      if (!hit && !saysNo) {
+        await this.sayDirect(voter.address, { kind: "follow_up_constraint", label: windowsLabel(meaning.windows, plan.timezone) });
+        return true;
+      }
+      await this.repo.recordVote(plan.id, slot.id, voter.id, "no");
       await this.sayDirect(voter.address, { kind: "vote_noted", activity: plan.request.activity, slotLabel: this.slotLabel(slot, plan), vote: "no" });
       await this.advance(plan, false, false);
       return true;
     }
     return false;
+  }
+
+  /**
+   * A time someone volunteers while the round is open. The organizer decides. Meanwhile the
+   * round's time stays open for votes; a yes from the organizer moves to the suggested time,
+   * a no (or no answer) goes back to the round as it was.
+   */
+  private async suggestWhileOpen(plan: Plan, voter: User, request: ParsedRequest): Promise<boolean> {
+    const suggestion = {
+      start: request.windowStart,
+      end: request.windowEnd,
+      from: request.timeRequested ? request.preferredStartHour : null,
+      to: request.timeRequested ? request.preferredEndHour : null,
+      suggestedBy: displayName(voter),
+    };
+    const organizer = await this.repo.getUser(plan.organizerId);
+    const told = organizer
+      ? await this.sayDirect(organizer.address, {
+          kind: "follow_up_suggest",
+          activity: plan.request.activity,
+          suggestedBy: suggestion.suggestedBy,
+          label: this.describeWindow(suggestion, plan.timezone),
+        })
+      : null;
+    if (!told) return false;
+    await this.repo.updatePlan(plan.id, {
+      status: "asking",
+      deadline: new Date(this.now().getTime() + SUGGESTION_WAIT_MS).toISOString(),
+      followUp: { askedIds: [], pendingIds: [], suggestion, accepted: null, resumeDeadline: plan.deadline },
+    });
+    await this.sayDirect(voter.address, { kind: "follow_up_passed", organizerName: organizer ? displayName(organizer) : "the organizer" });
+    return true;
+  }
+
+  /** Back to the open round, with its original deadline (after a suggestion came to nothing). */
+  private async resumeRound(plan: Plan): Promise<void> {
+    await this.repo.updatePlan(plan.id, {
+      status: "proposed",
+      deadline: plan.followUp?.resumeDeadline ?? null,
+      followUp: null,
+    });
   }
 
   /**
@@ -1250,7 +1314,7 @@ export class Coordinator {
           label: this.describeWindow(pending, plan.timezone),
         });
       }
-      await this.endFollowUp(plan, null);
+      await (plan.followUp?.resumeDeadline ? this.resumeRound(plan) : this.endFollowUp(plan, null));
       return;
     }
     if (plan.status !== "proposed") return;
@@ -1335,6 +1399,9 @@ export class Coordinator {
 
 /** Changes to the length by anyone but the organizer wait this long after the last one. */
 const DURATION_COOLDOWN_MS = 10 * 60_000;
+
+/** How long the organizer has to answer a suggestion made while a round is open. */
+const SUGGESTION_WAIT_MS = 30 * 60_000;
 
 /** "make it 3 hours", "change it to 90 minutes": a length change. */
 const DURATION_CHANGE = /^(?:make it|change (?:it )?to|let'?s make it|let'?s do|switch (?:it )?to|go with)\s+/i;

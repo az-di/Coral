@@ -83,7 +83,7 @@ test("non-text content yields empty text (ignored downstream)", () => {
 test("testing guide voting walkthrough: a no moves on, and the second lunch time locks", async () => {
   const repo = new MemoryRepo();
   const messenger = new ConsoleMessenger();
-  let clock = new Date("2026-10-25T17:00:00Z");
+  const clock = new Date("2026-10-25T17:00:00Z");
   const coordinator = new Coordinator({
     repo,
     messenger,
@@ -117,10 +117,8 @@ test("testing guide voting walkthrough: a no moves on, and the second lunch time
   const mine = () => proposals().filter((o) => o.to === `imessage:${ME}`);
 
   await react(ME, "👎", mine()[0].messageHandle);
-  // The essential no asks for a better time first; once that 30-minute wait runs out, the next lunch goes out.
-  assert.equal(await status(), "asking");
-  clock = new Date(clock.getTime() + 31 * 60_000);
-  await coordinator.tick();
+  // An essential no moves straight on to the next lunch.
+  assert.equal(await status(), "proposed");
   assert.equal(mine().length, 2, "an essential no moves on to the other 90-minute lunch between 11 and 2");
   await sayPrivately(FRIEND, "maybe");
   assert.equal(await status(), "proposed");

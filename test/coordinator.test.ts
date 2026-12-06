@@ -18,7 +18,10 @@ const CARA = "imessage:+15550000003";
 const GROUP = imessageAddress.wrap(GROUP_ID);
 const number = imessageAddress.unwrap;
 
-function setup({ askDuration = false } = {}) {
+/** The follow-up question's wait (30 minutes). The default is 0: no question, the next round goes out at once. */
+const FOLLOW_UP = 30 * 60_000;
+
+function setup({ askDuration = false, followUpWaitMs = 0 } = {}) {
   const repo = new MemoryRepo();
   const messenger = new ConsoleMessenger();
   let now = new Date("2026-10-28T17:00:00Z"); // Wed 10:00 PDT
@@ -28,7 +31,7 @@ function setup({ askDuration = false } = {}) {
     brain: new TemplateBrain(),
     now: () => now,
     timezone: "America/Los_Angeles",
-    calendarsEnabled: false, askDuration,
+    calendarsEnabled: false, askDuration, followUpWaitMs,
   });
   let seq = 0;
   const send = (from: string, content: string, extra: Record<string, unknown> = {}) =>
@@ -596,7 +599,7 @@ const weekdayOf = (iso: string) => localParts(new Date(iso), "America/Los_Angele
 const groupMessageCount = (m: ConsoleMessenger) => m.outbox.filter((o) => o.kind === "group").length;
 
 test("follow-up: a constraint reply is saved for the plan, and the next time avoids it", async () => {
-  const { repo, messenger, send, dm, plan } = setup();
+  const { repo, messenger, send, dm, plan } = setup({ followUpWaitMs: FOLLOW_UP });
   await send(ALICE, "@coral dinner next weekend");
   assert.equal(weekdayOf(repo.slots[0].start), 6, "Saturday first");
   const groupBefore = groupMessageCount(messenger);
@@ -616,7 +619,7 @@ test("follow-up: a constraint reply is saved for the plan, and the next time avo
 });
 
 test("follow-up: a suggested time goes to the organizer, and the next round uses it only if they say yes", async () => {
-  const { repo, messenger, send, dm, plan } = setup();
+  const { repo, messenger, send, dm, plan } = setup({ followUpWaitMs: FOLLOW_UP });
   await send(ALICE, "@coral dinner next weekend");
   await dm(BOB, "no");
   const groupBefore = groupMessageCount(messenger);
@@ -638,7 +641,7 @@ test("follow-up: a suggested time goes to the organizer, and the next round uses
 });
 
 test("follow-up: if the organizer says no to a suggestion, the usual next time goes out", async () => {
-  const { repo, send, dm, plan } = setup();
+  const { repo, send, dm, plan } = setup({ followUpWaitMs: FOLLOW_UP });
   await send(ALICE, "@coral dinner next weekend");
   await dm(BOB, "no");
   await dm(BOB, "Sunday evening works better");
@@ -651,7 +654,7 @@ test("follow-up: if the organizer says no to a suggestion, the usual next time g
 });
 
 test("follow-up: no reply in time moves on, and the organizer hears about an unanswered suggestion", async () => {
-  const ctx = setup();
+  const ctx = setup({ followUpWaitMs: FOLLOW_UP });
   const { messenger, send, dm, plan, advance, coordinator } = ctx;
   await send(ALICE, "@coral dinner next weekend");
   await dm(BOB, "no");
@@ -671,7 +674,7 @@ test("follow-up: no reply in time moves on, and the organizer hears about an una
 });
 
 test("follow-up: a reply with nothing usable ('no idea') moves on right away", async () => {
-  const { send, dm, plan, messenger } = setup();
+  const { send, dm, plan, messenger } = setup({ followUpWaitMs: FOLLOW_UP });
   await send(ALICE, "@coral dinner next weekend");
   await dm(BOB, "no");
   await dm(BOB, "no idea");
@@ -682,7 +685,7 @@ test("follow-up: a reply with nothing usable ('no idea') moves on right away", a
 });
 
 test("follow-up: with several no voters, the step waits until each has replied; one unhelpful reply only finishes that person", async () => {
-  const { send, dm, plan, messenger, repo } = setup();
+  const { send, dm, plan, messenger, repo } = setup({ followUpWaitMs: FOLLOW_UP });
   await send(ALICE, "@coral dinner next weekend");
   await dm(CARA, "no");
   assert.equal((await plan()).status, "asking");
@@ -737,7 +740,7 @@ test("attendance: min N, an optional no that keeps N reachable doesn't trigger a
 });
 
 test("attendance: min N, an optional no that drops the time below N asks for a better time", async () => {
-  const { repo, messenger, send, dm, plan } = setup();
+  const { repo, messenger, send, dm, plan } = setup({ followUpWaitMs: FOLLOW_UP });
   await repo.upsertUserByAddress(CARA, { name: "Cara" });
   await send(ALICE, "@coral dinner next weekend, need at least 3, Cara is optional");
   await dm(CARA, "no");
@@ -760,7 +763,7 @@ test("attendance: whoever, an optional no is out, with no follow-up and no new r
 });
 
 test("attendance: whoever, a required person's no still gets the follow-up", async () => {
-  const { repo, messenger, send, dm, plan } = setup();
+  const { repo, messenger, send, dm, plan } = setup({ followUpWaitMs: FOLLOW_UP });
   await repo.upsertUserByAddress(BOB, { name: "Bob" });
   await send(ALICE, "@coral dinner next weekend, whoever's free, Bob is required");
   await dm(BOB, "no");
@@ -1048,4 +1051,63 @@ test("durations: a change by anyone but the organizer waits out a 10-minute cool
   await coordinator.tick();
   await send(CARA, "@coral make it 90 minutes");
   assert.equal((await plan()).request.durationMinutes, 90, "after the cooldown, anyone can change it");
+});
+
+// ─── no follow-up question by default; constraints and suggestions still count ───
+
+test("default: a required member's no starts the next round straight away, with no 'works better?' question", async () => {
+  const { messenger, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(BOB, "no");
+  assert.equal((await plan()).round, 2, "the next round went out at once");
+  assert.equal((await plan()).status, "proposed");
+  assert.equal(followUpAsks(messenger).length, 0, "nobody was asked whether a better time works");
+});
+
+test("no and a constraint in one message: the no ends the round, and the constraint is avoided in the next one", async () => {
+  const { repo, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  assert.equal(weekdayOf(repo.slots[0].start), 6, "Saturday first");
+  await dm(BOB, "no, I can't do Saturdays");
+  assert.equal((await plan()).round, 2, "the no ended round 1");
+  assert.equal(weekdayOf(repo.slots.find((s) => s.round === 2)!.start), 0, "round 2 is Sunday: Saturday is avoided");
+  const bob = await repo.upsertUserByAddress(BOB);
+  assert.deepEqual((await plan()).constraints.map((c) => c.userId), [bob.id], "the constraint is saved for the plan");
+});
+
+test("a suggested time volunteered while a round is open goes to the organizer; yes moves the next round to it", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(BOB, "next Sunday evening works better");
+  assert.equal((await plan()).status, "asking", "waiting on the organizer");
+  assert.ok(
+    messenger.outbox.some((o) => o.to === ALICE && /suggested on Sun, Nov 8, 5 PM–10 PM instead, for dinner\. Should I try for that time\?/.test(o.content)),
+    "the organizer decides",
+  );
+  await dm(ALICE, "yes");
+  assert.equal((await plan()).round, 2);
+  assert.equal(weekdayOf(repo.slots.find((s) => s.round === 2)!.start), 0, "round 2 is on the suggested Sunday");
+});
+
+test("a suggested time the organizer says no to: the round goes on as it was", async () => {
+  const { repo, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  const first = repo.slots[0];
+  await dm(BOB, "next Sunday evening works better");
+  await dm(ALICE, "no");
+  const p = await plan();
+  assert.equal(p.status, "proposed");
+  assert.equal(p.round, 1, "still round 1");
+  assert.equal(p.deadline !== null, true, "its deadline is back");
+  assert.equal(repo.slots.filter((s) => s.round === 1).length, 1);
+  assert.equal(repo.slots[0].id, first.id);
+});
+
+test("a group \"I can't do Saturdays\" during a plan is about that plan, not a standing preference", async () => {
+  const { repo, send, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await send(BOB, "@coral I can't do Saturdays");
+  const bob = await repo.upsertUserByAddress(BOB);
+  assert.equal(repo.preferences.size, 0, "not saved as a standing preference");
+  assert.deepEqual((await plan()).constraints.map((c) => c.userId), [bob.id], "saved for this plan");
 });

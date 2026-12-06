@@ -8,10 +8,12 @@ thumbs-up / thumbs-down / question-mark reaction or a yes / no / maybe reply. If
 the time doesn't work, everyone privately gets the next-best one. The group chat
 only sees the start of the plan and the locked-in time.
 
-If the request doesn't say how long ("dinner next weekend"), the bot guesses
-from the activity (dinner about 2 hours, lunch 90 minutes) and asks the
-organizer in the group before proposing anything. They can keep the guess or
-give a different length.
+If the request doesn't say how long ("dinner next weekend"), the bot uses the
+activity's usual length: dinner and drinks 2 hours, lunch and brunch 90 minutes,
+breakfast 90 minutes, coffee 1 hour, movie 2.5 hours, game night 3 hours, and 2
+hours for anything else. Nobody is asked. Anyone in the plan can change it
+("@coral make it 3 hours"); the group hears who changed it and how to change it
+back. Changes by anyone but the organizer wait out a 10-minute cooldown.
 
 ## How a plan flows
 
@@ -20,8 +22,6 @@ give a different length.
         │
         ▼
  collecting ── group: "On it!"; DMs: "connect your calendar" links, wait ≤10 min
-        │       no length in the request: the organizer is asked to confirm a guess
-        │       ("how long should dinner take? I'm guessing about 2 hours"), see below
         │
         ▼
  proposed (round 1) ── one time, DMed to each member
@@ -45,14 +45,22 @@ on a time from an earlier round gets the current time back instead. Votes typed 
 the group chat are ignored. If the bot can't DM someone, the group is told once,
 and that person is left out of the vote.
 
-The length question goes to the organizer in the group. They answer with or
-without an @mention: "sounds good", "yes", or a 👍 on the question keeps the
-guess; "3 hours", "90 min", "an hour and a half", or a bare "3" sets a new one;
-"longer" adds an hour and "shorter" takes off 30 minutes. Only the organizer's
-answer counts. Once it's answered, times go out right away (unless calendars are
-still being connected). With no answer, the guess is used when the 10-minute
-wait ends. A request that already says how long ("a 3 hour hike saturday")
-skips the question.
+A request can say how long itself ("a 3 hour hike saturday"), and that wins over
+the default. Lengths in changes are read the same way: "3 hours", "90 min", "an
+hour and a half", or a bare "3" (hours up to 12).
+
+After an essential "no" the next round starts straight away, for everyone. If
+`FOLLOW_UP_WAIT_MINUTES` is set above 0, the person who said no is first asked
+"Is there a time that works better for you?" and the round waits up to that long
+for them. That question is off by default (the value is 0).
+
+Constraints people volunteer are saved for the plan and avoided in every later
+round. "I can't do Saturday" works in the group or privately. A private reply
+that carries a no and a constraint ("no, I can't do Saturdays") does both: the no
+ends the round, and Saturday is avoided in the next one. A time someone suggests
+while a round is open ("next Sunday evening works better") goes to the organizer
+to decide yes or no. A yes moves the next round to that time; a no keeps the round
+as it was.
 
 Quorum defaults to everyone. The organizer can mark people optional or required
 by name, when starting the plan or any time after: `@coral dinner next weekend,
@@ -164,13 +172,14 @@ otherwise templates. The page follows the system light/dark setting.
 Suggested demo script:
 
 1. As Maya, send `@coral dinner next weekend` in the group. The bot says
-   it's on it and asks Maya how long dinner should take, guessing about 2 hours.
-   Reply `sounds good` as Maya, and everyone gets Sat 6:00 PM in their private
-   thread. (Reply `3 hours` instead to see a different length.)
+   it's on it, and everyone gets Sat 6:00 PM in their private thread. Dinner is
+   2 hours by default, so nobody is asked. (Send `@coral make it 3 hours` to
+   see the length change: the group hears it and the time is replaced.)
 2. Switch to Sam and open **Private with Coral**. Thumbs-down the time. An
    essential "no" starts round 2 right away, and everyone privately gets
    Sat 8:00–10:00 PM. It never re-offers a time and never goes outside dinner
-   hours.
+   hours. (Sam can also type "no, I can't do Saturdays" instead, which ends the
+   round and keeps Saturday out of the next one.)
 3. As Maya, Jordan, Priya, and Sam, thumbs-up the round-2 time in each private
    thread. Theo stays quiet.
 4. Hit **+12 hours** to show Theo's reminder, then **To deadline** to lock in
@@ -183,7 +192,7 @@ A text channel or thread acts as the group chat, and everyone who can see the
 channel joins the plan. Planning works the same as on iMessage: the bot DMs each
 member the proposed time, people vote in that DM with 👍 / 👎 / ❓ reactions or
 replies, and a "no" DMs everyone the next time. The channel only gets the
-"On it!" message, the length question to the organizer, and the locked time. Calendar links and reminders are DMs too.
+"On it!" message, the organizer's changes to the length, and the locked time. Calendar links and reminders are DMs too.
 
 1. In the [Developer Portal](https://discord.com/developers/applications), create an
    application and add a bot. Under **Bot**, enable the **Message Content** and

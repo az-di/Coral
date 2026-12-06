@@ -203,11 +203,7 @@ test("mock data: a no moves on to the next dinner time", async (t) => {
   await startPlan(mock, MAYA, "@coral dinner next weekend");
   await until(() => proposalsTo(chat, SAM).length === 1, "round 1");
   await post("/mock/api/react", { from: SAM, target: proposalsTo(chat, SAM)[0].handle, emoji: "👎" });
-  // An essential no asks Sam for a better time first; the group hears nothing yet.
-  await until(() => chat.directs.some((d) => d.to === SAM && /works better for you/.test(d.text)), "follow-up to Sam");
-  assert.equal(proposalsTo(chat, THEO).length, 1, "no round 2 while the follow-up waits");
-  // Fast-forward past the 30-minute wait: the next-best time goes out to everyone.
-  await post("/mock/api/fast-forward", { hours: 1 });
+  // An essential no moves straight on: the next-best time goes out to everyone.
   await until(() => MOCK_USERS.every((u) => proposalsTo(chat, u.phone).length === 2), "round 2, sent to everyone");
   assert.deepEqual(proposedTimes(chat), ["Sat, Nov 7, 6:00–8:00 PM", "Sat, Nov 7, 8:00–10:00 PM"]);
   assert.match(proposalsTo(chat, THEO)[1].text, /^That time didn't work for everyone, so how about this for dinner instead\?/);
@@ -227,8 +223,6 @@ test("mock data: after every dinner time is turned down, the organizer picks", a
   for (let round = 1; round <= 3; round++) {
     await until(() => proposalsTo(chat, SAM).length === round, `round ${round}`);
     await post("/mock/api/send", { from: SAM, text: "no", dm: true });
-    // Each essential no waits 30 minutes for a better time before the next round.
-    await post("/mock/api/fast-forward", { hours: 1 });
   }
   await until(() => [...repo.plans.values()][0].status === "organizer_pick", "organizer pick");
   assert.deepEqual(

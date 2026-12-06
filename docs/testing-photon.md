@@ -89,11 +89,8 @@ If nothing arrives:
 2. Send: `@coral lunch tomorrow`
 
 **Expected:** the bot replies in the group with "On it!… I'll message each of
-you privately with a time to vote on.", then asks you how long lunch should
-take: "…0001, how long should lunch take? I'm guessing about 90 minutes."
-Nothing is proposed until you answer. Reply `sounds good` (or tapback 👍 on the
-question) in the group. The bot says "Great, 90 minutes for lunch it is." Then
-you and your friend each get a private message from the bot, like:
+you privately with a time to vote on." Lunch is 90 minutes by default, so nobody
+is asked. Then you and your friend each get a private message from the bot, like:
 
 > Hi! …0001 is planning lunch. Can you make it?
 >
@@ -101,10 +98,9 @@ you and your friend each get a private message from the bot, like:
 >
 > 👍 yes, 👎 no, ❓ maybe. Please answer by …
 
-The time is never posted in the group. Only the start, the length question, and
-the final result are. If you don't answer the length question, the bot uses its
-guess after 10 minutes. Replying `2 hours` instead would plan 2-hour lunches;
-only your answer counts, since you started the plan.
+The time is never posted in the group. Only the start and the final result are.
+To check a different length, send `@coral make it 2 hours`: the group hears it,
+and the time is replaced with one at the new length.
 
 **If the bot never responds in the group** (and the terminal shows nothing),
 the Pro shared pool isn't delivering group messages. Stop here. Groups need
@@ -139,13 +135,12 @@ voted get no reminders.
 
 ## 6. Running out of times (optional)
 
-Start a new plan in the same group: `@coral drinks friday`, and reply
-`sounds good` to the length question. Then have
+Start a new plan in the same group: `@coral drinks friday`. Then have
 someone reply `no` in their private chat to each time the bot offers.
 
 **Expected:** each no brings everyone a private "That time didn't work for
-everyone, so how about this…" with a new time that doesn't overlap any earlier
-one. When no drinks-hours time is left, the organizer gets a numbered list in
+everyone, so how about this…" straight away, with a new time that doesn't
+overlap any earlier one. When no drinks-hours time is left, the organizer gets a numbered list in
 their private chat and replies with a number to lock it. The group is told the
 organizer is picking, then gets the locked time.
 
@@ -158,7 +153,7 @@ see reminders in minutes instead of hours, ask for something happening soon:
 @coral coffee today for 1 hour
 ```
 
-Saying the length up front skips the length question.
+Activities have a default length, so no question is asked either way.
 
 Then have one person not vote. With `SCHEDULER_INTERVAL_MS=15000`, they get up
 to 3 private reminders as the deadline approaches (none 10 PM to 8 AM local). Reacting to or replying to a
@@ -186,7 +181,7 @@ Each one is independent. Add it to `.env` and restart:
 | `Target not allowed for this project` | Recipient not registered under Users, or handle mismatch (use debug.photon.codes) |
 | Bot ignores `@coral …` | `BOT_NAME` doesn't match what you typed after `@` |
 | Bot says "still working on …" | A plan is already open in that group; finish voting on it first |
-| Nothing is proposed after "On it!" | The bot is waiting for the organizer to answer the length question; reply `sounds good` or a length like `2 hours` in the group |
+| Nothing is proposed after "On it!" | Check the bot's log: the plan may be waiting on a calendar connection, or on the organizer if `FOLLOW_UP_WAIT_MINUTES` is set |
 | No private message with the time | That person isn't registered under Users; the group is told who couldn't be reached |
 | Bot asks "Reply to my message about the one you mean" | You're voting in two plans at once; reply to (or tapback) that plan's message instead of typing on its own |
 | Times look off by hours | Set `DEFAULT_TIMEZONE` to your IANA zone |
