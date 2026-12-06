@@ -12,7 +12,8 @@
     "dev": "node --env-file-if-exists=.env --watch src/index.ts",
     "mock": "MESSAGING_PROVIDERS=mock node --env-file-if-exists=.env --watch src/index.ts",
     "test": "node --test \"test/**/*.test.ts\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "verify:db": "bash scripts/verify-db/run.sh"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.135.0",
