@@ -78,6 +78,20 @@ export function reactionToInbound(
   };
 }
 
+const preview = (text: string, max = 60) => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+};
+
+/** One terminal line per inbound event, e.g. `[discord] in dm sam: reaction 👍 on 1234…`. */
+export function describeInbound(msg: InboundMessage, who: string): string {
+  const where = msg.groupId ? (msg.groupName ?? "channel") : "dm";
+  const what = msg.reaction
+    ? `reaction ${msg.reaction.kind} on ${msg.reaction.targetHandle}`
+    : `${msg.replyToHandle ? "reply " : ""}"${preview(msg.text)}"`;
+  return `[discord] in ${where} ${who}: ${what}`;
+}
+
 /** Splits on newlines where possible so long replies stay under Discord's 2000-char cap. */
 export function chunk(text: string, max = MAX_LEN): string[] {
   const parts: string[] = [];
@@ -106,13 +120,17 @@ export class DiscordMessenger implements Messenger {
   async sendGroup(groupId: string, content: string): Promise<SentMessage> {
     const channel = await this.client.channels.fetch(groupId.slice(CHANNEL_PREFIX.length));
     if (!channel || !channel.isSendable()) throw new Error(`discord: cannot send to ${groupId}`);
-    return { messageHandle: await this.sendAll(channel, content), groupId };
+    const messageHandle = await this.sendAll(channel, content);
+    console.log(`[discord] out channel: ${preview(content)}`);
+    return { messageHandle, groupId };
   }
 
   async sendDirect(userId: string, content: string): Promise<SentMessage> {
     const user = await this.client.users.fetch(userId.slice(USER_PREFIX.length));
     // Fails if the user disabled DMs from server members; the coordinator logs and moves on.
-    return { messageHandle: await this.sendAll(user, content), groupId: null };
+    const messageHandle = await this.sendAll(user, content);
+    console.log(`[discord] out dm ${user.username}: ${preview(content)} (id ${messageHandle})`);
+    return { messageHandle, groupId: null };
   }
 
   /** Returns the id of the first chunk, which is the one reactions attach to. */
@@ -152,10 +170,12 @@ async function connect(): Promise<Provider> {
   }
   const botId = client.user!.id;
 
-  const run = async (onMessage: InboundHandler, build: () => Promise<InboundMessage | null>) => {
+  const run = async (onMessage: InboundHandler, who: string, build: () => Promise<InboundMessage | null>) => {
     try {
       const inbound = await build();
-      if (inbound) await onMessage(inbound);
+      if (!inbound) return;
+      console.log(describeInbound(inbound, who));
+      await onMessage(inbound);
     } catch (err) {
       console.error("[discord] failed to handle event:", err);
     }
@@ -171,7 +191,7 @@ async function connect(): Promise<Provider> {
 
       client.on(Events.MessageCreate, (message) => {
         if (message.author.bot) return;
-        void run(onMessage, async () => {
+        void run(onMessage, message.author.username, async () => {
           const inGuild = message.inGuild();
           const inbound = toInbound(
             {
@@ -200,7 +220,7 @@ async function connect(): Promise<Provider> {
 
       client.on(Events.MessageReactionAdd, (reaction, user) => {
         if (user.bot) return;
-        void run(onMessage, async () => {
+        void run(onMessage, user.username ?? user.id, async () => {
           const full = reaction.partial ? await reaction.fetch() : reaction;
           const emoji = full.emoji.name;
           if (!emoji) return null;

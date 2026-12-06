@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chunk, needsMembers, normalizeMention, reactionToInbound, toInbound } from "../src/messaging/providers/discord/index.ts";
+import { chunk, describeInbound, needsMembers, normalizeMention, reactionToInbound, toInbound } from "../src/messaging/providers/discord/index.ts";
 import { isMentioned } from "../src/messaging/mentions.ts";
 import { parseVotes } from "../src/messaging/votes.ts";
 
@@ -42,6 +42,16 @@ test("emoji reactions become votes on the reacted-to message", () => {
   assert.deepEqual(parseVotes(msg), [
     { vote: "yes", optionNumber: null, targetHandle: "bot-1", quotedText: null },
   ]);
+});
+
+test("each inbound event gets a one-line log saying where it came from", () => {
+  const reaction = reactionToInbound({ emoji: "👍", messageId: "bot-1", channelId: "d1", inGuild: false }, "u2", BOT);
+  assert.equal(describeInbound(reaction, "sam"), "[discord] in dm sam: reaction 👍 on bot-1");
+  const text = toInbound(
+    { id: "m", channelId: "c1", content: `<@${BOT}> dinner next weekend`, author: { id: "u1" }, channelName: "general", inGuild: true },
+    BOT,
+  );
+  assert.equal(describeInbound(text, "maya"), `[discord] in #general maya: "@planner dinner next weekend"`);
 });
 
 test("long replies are split under the 2000 char cap", () => {
