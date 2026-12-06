@@ -1,3 +1,4 @@
+import type { Attendance } from "../types.ts";
 import type { ParsedRequest } from "../types.ts";
 import { statedDuration } from "../plans/duration.ts";
 import { localParts, startOfLocalDay, zonedTimeToUtc } from "../time.ts";
@@ -39,9 +40,35 @@ const ACTIVITY_ALIASES: [RegExp, string][] = [
 
 const DAY_NAMES = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 
+/**
+ * Day offset (from today, local) for a weekday name. With a plan window, the
+ * day inside that window wins, so "Saturday" means the Saturday the plan is
+ * about. Only when no day in the window matches does it fall back to the nearest.
+ */
+export function dayOffsetFor(
+  weekday: number,
+  next: boolean,
+  now: Date,
+  timezone: string,
+  window?: { start: string; end: string },
+): number {
+  const today = localParts(now, timezone).weekday;
+  const nearest = (weekday - today + 7) % 7 + (next ? 7 : 0);
+  if (!window) return nearest;
+  const [from, to] = [Date.parse(window.start), Date.parse(window.end)];
+  // The same weekday, one week at a time, starting from the nearest.
+  const candidates = [nearest - 7, nearest, nearest + 7, nearest + 14, nearest + 21].filter((o) => o >= 0);
+  for (const offset of candidates) {
+    const dayStart = startOfLocalDay(now, timezone, offset).getTime();
+    const dayEnd = startOfLocalDay(now, timezone, offset + 1).getTime();
+    if (dayStart < to && dayEnd > from) return offset;
+  }
+  return nearest;
+}
+
 export function parseRequestWithRules(
   text: string,
-  { now, timezone }: { now: Date; timezone: string },
+  { now, timezone, window }: { now: Date; timezone: string; window?: { start: string; end: string } },
 ): ParsedRequest | null {
   const t = text.toLowerCase();
   const activityKey = ACTIVITY_ALIASES.find(([re]) => re.test(t))?.[1];
@@ -83,7 +110,7 @@ export function parseRequestWithRules(
   } else {
     const named = DAY_NAMES.findIndex((d) => new RegExp(`\\b${d}\\b`).test(t));
     if (named >= 0) {
-      const offset = daysUntil(named) + (new RegExp(`\\bnext ${DAY_NAMES[named]}\\b`).test(t) ? 7 : 0);
+      const offset = dayOffsetFor(named, new RegExp(`\\bnext ${DAY_NAMES[named]}\\b`).test(t), now, timezone, window);
       start = offset === 0 ? now : day(offset);
       end = day(offset + 1);
     } else {
@@ -194,36 +221,152 @@ const ONE_OFF_PARTS: [RegExp, { from: number; to: number }][] = [
  */
 export function parseConstraintWithRules(
   text: string,
-  { now, timezone }: { now: Date; timezone: string },
+  { now, timezone, window }: { now: Date; timezone: string; window?: { start: string; end: string } },
 ): { start: string; end: string }[] | null {
   const t = text.toLowerCase().replace(/[’]/g, "'");
   if (!ONE_OFF_NEGATIVE.test(t) || ACTIVITY_ALIASES.some(([re]) => re.test(t))) return null;
 
+  return readConstraint(text, { now, timezone }).windows;
+}
+
+/**
+ * Reads a one-off constraint. Each clause ("thursday evening", "and friday")
+ * carries its own days and hours. `confident` is false when the message has
+ * words the rules don't understand, or when a part of day covers only some of
+ * the days ("thursday evening and friday"): Claude reads those.
+ */
+export function readConstraint(
+  text: string,
+  { now, timezone, window }: { now: Date; timezone: string; window?: { start: string; end: string } },
+): { windows: { start: string; end: string }[]; confident: boolean } {
+  const t = text.toLowerCase().replace(/[’]/g, "'");
+  const none = { windows: [], confident: false };
+  if (!ONE_OFF_NEGATIVE.test(t) || ACTIVITY_ALIASES.some(([re]) => re.test(t))) return none;
+
   const today = localParts(now, timezone).weekday;
   const daysUntil = (weekday: number) => (weekday - today + 7) % 7;
-  let offsets: number[] | null = null;
-  if (/\btonight\b|\btoday\b/.test(t)) offsets = [0];
-  else if (/\btomorrow\b/.test(t)) offsets = [1];
-  else if (/\b(this|next)?\s*weekend\b/.test(t)) {
-    const sat = today === 0 ? -1 : daysUntil(6);
-    const base = /\bnext weekend\b/.test(t) ? sat + 7 : sat;
-    offsets = [base, base + 1].filter((o) => o >= 0);
-  } else {
-    // Singular day names only: "fridays" is a standing preference, handled elsewhere.
-    const named = DAY_NAMES.findIndex((d) => new RegExp(`\\b${d}\\b`).test(t));
-    if (named >= 0) offsets = [daysUntil(named) + (new RegExp(`\\bnext ${DAY_NAMES[named]}\\b`).test(t) ? 7 : 0)];
-  }
-  if (!offsets) return null;
+  const weekendBase = today === 0 ? -1 : daysUntil(6);
+  const dayOffsets = (c: string): number[] => {
+    const offsets: number[] = [];
+    if (/\b(tonight|today)\b/.test(c)) offsets.push(0);
+    if (/\btomorrow\b/.test(c)) offsets.push(1);
+    if (/\bweekend\b/.test(c)) {
+      const base = /\bnext weekend\b/.test(c) ? weekendBase + 7 : weekendBase;
+      offsets.push(base, base + 1);
+    }
+    DAY_NAMES.forEach((d, i) => {
+      if (new RegExp(`\\b${d}\\b`).test(c)) offsets.push(dayOffsetFor(i, new RegExp(`\\bnext ${d}\\b`).test(c), now, timezone, window));
+    });
+    return [...new Set(offsets)].filter((o) => o >= 0);
+  };
 
-  const part = /\btonight\b/.test(t) ? { from: 17, to: 24 } : (ONE_OFF_PARTS.find(([re]) => re.test(t))?.[1] ?? { from: 0, to: 24 });
+  const clauses = t
+    .split(/,|\band\b|\bor\b|&|\+/)
+    .map((clause) => ({ clause, offsets: dayOffsets(clause), part: partOf(clause) }))
+    .filter((c) => c.offsets.length > 0);
+  if (clauses.length === 0) return none;
+
   // Wall-clock hours on that local date, so a DST switch doesn't shift the window.
   const at = (offset: number, hour: number) => {
     if (hour >= 24) return startOfLocalDay(now, timezone, offset + 1);
     const d = localParts(new Date(startOfLocalDay(now, timezone, offset).getTime() + 12 * 3_600_000), timezone);
     return zonedTimeToUtc(d.year, d.month, d.day, hour, timezone);
   };
-  return offsets.map((offset) => ({
-    start: at(offset, part.from).toISOString(),
-    end: at(offset, part.to).toISOString(),
-  }));
+  const windows = clauses.flatMap(({ offsets, part }) =>
+    offsets.map((offset) => ({
+      start: at(offset, (part ?? { from: 0 }).from).toISOString(),
+      end: at(offset, (part ?? { to: 24 }).to).toISOString(),
+    })),
+  );
+
+  const parted = clauses.filter((c) => c.part).length;
+  const ambiguous = parted > 0 && parted < clauses.length;
+  // A clock the parser couldn't read ("10-3pm" with no meridiem anywhere) leaves digits behind.
+  const unreadClock = t.split(/,|\band\b|\bor\b|&|\+/).some((c) => /\d/.test(c) && partOf(c) === null && dayOffsets(c).length > 0);
+  const words = t
+    .replace(CLOCK_RANGE_WORDS, " ")
+    .replace(AFTER_BEFORE_WORDS, " ")
+    .replace(/[.,!?;:]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  const understood = words.every((w) => CONSTRAINT_WORDS.has(w));
+  return { windows, confident: understood && !ambiguous && !unreadClock };
+}
+
+const to24 = (hour: number, meridiem: string) => (hour % 12) + (meridiem === "pm" ? 12 : 0);
+const minutesOf = (m: string | undefined) => (m ? Number(m) / 60 : 0);
+const CLOCK_RANGE_WORDS = /\b\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*(?:-|–|to|until|till)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/g;
+const AFTER_BEFORE_WORDS = /\b(?:after|past|before)\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b/g;
+
+/** The local hours one clause names: "3-5pm", "after 7", "before 10am", or a part of day. */
+function partOf(clause: string): { from: number; to: number } | null {
+  const range = /\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:-|–|to|until|till)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/.exec(clause);
+  if (range) {
+    const to = to24(Number(range[4]), range[6]) + minutesOf(range[5]);
+    const hour = Number(range[1]);
+    let from = to24(hour, range[3] ?? range[6]) + minutesOf(range[2]);
+    // "11-1pm" starts at 11am, not 11pm.
+    if (from >= to && !range[3]) from = to24(hour, range[6] === "pm" ? "am" : "pm") + minutesOf(range[2]);
+    return from < to ? { from, to } : null;
+  }
+  const bound = /\b(after|past|before)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/.exec(clause);
+  if (bound) {
+    const isAfter = bound[1] !== "before";
+    const edge = to24(Number(bound[2]), bound[4] ?? (isAfter ? "pm" : "am")) + minutesOf(bound[3]);
+    return isAfter ? { from: edge, to: 24 } : { from: 0, to: edge };
+  }
+  if (/\btonight\b/.test(clause)) return { from: 17, to: 24 };
+  return ONE_OFF_PARTS.find(([re]) => re.test(clause))?.[1] ?? null;
+}
+
+// Words a one-off constraint can be made of that the reader fully understands.
+const CONSTRAINT_WORDS = new Set(
+  [
+    "can't cant cannot can won't wont not no free busy out unavailable available bad work works working",
+    "doesn't doesnt don't dont do does i i'm im i'll ill i am it it's its this that that's thats next the a an",
+    "on at in for from to until till through and or both only also just sorry really be being is isn't isnt",
+    "tonight today tomorrow weekend morning afternoon evening night any time times",
+    ...DAY_NAMES,
+  ]
+    .join(" ")
+    .split(" "),
+);
+
+// Attendance: how many people have to make it. Checked before a request is read,
+// so "dinner next weekend, need at least 3" still plans dinner.
+const WORD_COUNTS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+const COUNT = "(\\d+|one|two|three|four|five|six|seven|eight|nine|ten)";
+const countOf = (s: string) => WORD_COUNTS[s] ?? Number(s);
+const WHOEVER_PHRASES = [
+  /\bwhoever(?:'s| is| are)? (?:free|can (?:make|come)(?: it)?)\b/,
+  /\bno worries if (?:not )?everyone(?: can)?(?: (?:make|come))?\b/,
+  /\b(?:doesn'?t|does not|don'?t|do not) (?:have to|need to) (?:be|have) everyone\b/,
+  /\bnot everyone (?:has to|have to|needs to|need to) (?:make|come|be)\b/,
+];
+const MIN_PHRASES = [
+  new RegExp(`\\b(?:needs? )?(?:at least|minimum of|min\\.?) ${COUNT}\\b(?: (?:people|ppl|of us|folks|friends))?`),
+  new RegExp(`\\bneeds? ${COUNT} (?:people|ppl|of us|folks|friends)\\b`),
+  new RegExp(`\\bas long as ${COUNT} (?:people|ppl|of us|folks|friends)? ?(?:can|are able to|make it|come)\\b`),
+];
+const EVERYONE_PHRASES = [/\beveryone (?:has to|needs to|must|should) (?:make|come|be)\b/];
+
+/** Who has to make it, from a message: "whoever's free", "need at least 3". Null when it doesn't say. */
+export function parseAttendanceWithRules(text: string): Attendance | null {
+  const t = text.toLowerCase().replace(/[’]/g, "'");
+  if (WHOEVER_PHRASES.some((re) => re.test(t))) return { kind: "whoever" };
+  for (const re of MIN_PHRASES) {
+    const m = re.exec(t);
+    if (m) return { kind: "min", count: Math.max(1, countOf(m[1])) };
+  }
+  if (EVERYONE_PHRASES.some((re) => re.test(t))) return { kind: "everyone" };
+  return null;
+}
+
+/** The message without its attendance phrase, so the rest can be read as a request. */
+export function stripAttendance(text: string): string {
+  let out = text;
+  for (const re of [...WHOEVER_PHRASES, ...MIN_PHRASES, ...EVERYONE_PHRASES]) {
+    out = out.replace(new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`), " ");
+  }
+  return out.replace(/\s+/g, " ").trim();
 }

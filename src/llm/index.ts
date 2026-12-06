@@ -6,7 +6,7 @@ import { renderTemplate } from "./templates.ts";
 
 /** Rules + templates only: deterministic, free, and used in tests. */
 export class TemplateBrain implements Brain {
-  async interpret(text: string, opts: { now: Date; timezone: string }) {
+  async interpret(text: string, opts: { now: Date; timezone: string; window?: { start: string; end: string } }) {
     return interpretWithRules(text, opts).result;
   }
 

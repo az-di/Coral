@@ -16,10 +16,14 @@ import type {
   Plan,
   PlanMember,
   PreferenceUpdate,
+  Attendance,
   Preferences,
+  Response,
+  TimeWindow,
   User,
   Vote,
 } from "../types.ts";
+import { EVERYONE } from "../types.ts";
 import { formatDuration, parseDurationReply } from "./duration.ts";
 import { KeyedLock } from "./lock.ts";
 import { mergePreferences, describeUpdate } from "./preferences.ts";
@@ -49,6 +53,11 @@ export interface CoordinatorDeps {
    * length before proposing (default true). Tests about other things turn it off.
    */
   askDuration?: boolean;
+  /**
+   * After an essential "no", how long to wait for a better time before moving on
+   * (default from FOLLOW_UP_WAIT_MINUTES, 30). 0 moves on at once.
+   */
+  followUpWaitMs?: number;
 }
 
 const DEFAULT_CAPABILITIES: Capabilities = { reactions: true };
@@ -68,6 +77,7 @@ export class Coordinator {
   private loadAvailability: typeof loadAvailability;
   private capabilitiesOf: (groupId: string) => Capabilities;
   private askDuration: boolean;
+  private followUpWaitMs: number;
   private lock = new KeyedLock();
 
   constructor(deps: CoordinatorDeps) {
@@ -80,6 +90,7 @@ export class Coordinator {
     this.loadAvailability = deps.loadAvailability ?? loadAvailability;
     this.capabilitiesOf = (groupId) => deps.capabilities?.(groupId) ?? DEFAULT_CAPABILITIES;
     this.askDuration = deps.askDuration ?? true;
+    this.followUpWaitMs = deps.followUpWaitMs ?? config.followUpWaitMinutes * 60_000;
   }
 
   // ───────────────────────────── inbound ─────────────────────────────
@@ -107,7 +118,11 @@ export class Coordinator {
           return;
         }
         const { request: withoutPhones, optionalPhones } = extractOptional(text);
-        const meaning = await this.brain.interpret(withoutPhones, { now: this.now(), timezone: this.timezone });
+        const meaning = await this.brain.interpret(withoutPhones, {
+          now: this.now(),
+          timezone: this.timezone,
+          window: open ? planWindow(open) : undefined,
+        });
         switch (meaning.kind) {
           case "preference":
             await this.savePreferences(groupId, sender, meaning.update);
@@ -117,8 +132,16 @@ export class Coordinator {
             else await this.say(groupId, { kind: "nothing_scheduled" });
             break;
           case "request":
-            if (open) await this.handleOpenMention(open, sender, text, meaning.roles);
-            else await this.startPlan(msg, sender, meaning.request, meaning.roles, optionalPhones);
+            if (open) {
+              if (meaning.attendance) await this.applyAttendance(open, sender, meaning.attendance);
+              if (meaning.roles.length || !meaning.attendance) await this.handleOpenMention(open, sender, text, meaning.roles);
+            } else {
+              await this.startPlan(msg, sender, meaning.request, meaning.roles, optionalPhones, meaning.attendance ?? EVERYONE);
+            }
+            break;
+          case "attendance":
+            if (open) await this.applyAttendance(open, sender, meaning.attendance);
+            else await this.say(groupId, { kind: "nothing_scheduled" });
             break;
           case "roles":
           case "other":
@@ -175,6 +198,10 @@ export class Coordinator {
         await this.handleOrganizerPick(current, sender, msg.text, true);
         return;
       }
+      if (current.status === "asking") {
+        await this.handleFollowUp(current, sender, msg);
+        return;
+      }
       if (current.status !== "proposed") {
         await this.sayDirect(sender.address, { kind: "vote_closed", activity: planLabel(current) });
         return;
@@ -205,7 +232,12 @@ export class Coordinator {
   /** Plans where a DM from this person means something now: a time to vote on, or a pick to make. */
   private async plansWaitingOn(user: User): Promise<Plan[]> {
     return (await this.openPlansFor(user)).filter(
-      (p) => p.status === "proposed" || (p.status === "organizer_pick" && p.organizerId === user.id),
+      (p) =>
+        p.status === "proposed" ||
+        (p.status === "organizer_pick" && p.organizerId === user.id) ||
+        // Asked for a better time, or the organizer deciding on a suggestion.
+        // Every DM in a waiting plan goes to the follow-up handler, which decides what each sender can do.
+        p.status === "asking",
     );
   }
 
@@ -215,6 +247,7 @@ export class Coordinator {
     request: ParsedRequest,
     statements: RoleStatement[],
     optionalPhones: Set<string>,
+    attendance: Attendance,
   ): Promise<void> {
     const groupId = msg.groupId!;
 
@@ -234,6 +267,9 @@ export class Coordinator {
       roundStartedAt: null,
       lockedSlotId: null,
       pendingRoles: [],
+      constraints: [],
+      followUp: null,
+      attendance: clampAttendance(attendance, addresses.size),
     });
 
     const unconnected: User[] = [];
@@ -259,6 +295,9 @@ export class Coordinator {
       unconnectedNames: unconnected.map(displayName),
       optionalNames,
     });
+    if (plan.attendance.kind !== "everyone") {
+      await this.say(groupId, { kind: "attendance_set", activity: request.activity, attendance: plan.attendance });
+    }
     if (roles.question) await this.say(groupId, roles.question);
 
     // No length in the request: guess the activity's usual one and check it with the organizer.
@@ -481,27 +520,48 @@ export class Coordinator {
       if (!member) await this.repo.addMember(plan.id, sender.id, "optional");
       else if (member.timedOut) await this.repo.updateMember(plan.id, sender.id, { timedOut: false });
       for (const slot of hit) await this.repo.recordVote(plan.id, slot.id, sender.id, "no");
+      const optionalMember = (await this.repo.listMembers(plan.id)).find((m) => m.userId === sender.id);
+      if (plan.attendance.kind === "whoever" && optionalMember?.role === "optional") {
+        await this.repo.updateMember(plan.id, sender.id, { timedOut: true });
+      }
     }
+    // Kept for every later round, not just this one. Only members' constraints count.
+    await this.saveConstraints(plan.id, sender, windows);
     await this.say(plan.groupId, {
       kind: "constraint_noted",
       name: displayName(sender),
       optionNumbers: hit.map((s) => s.optionNumber),
     });
-    if (hit.length) await this.advance(plan, false);
+    // Saved above. A constraint's "no" moves on at once; it doesn't ask for a better time.
+    if (hit.length) await this.advance(plan, false, false);
   }
 
   // ───────────────────────────── rounds ──────────────────────────────
 
-  private async proposeRound(plan: Plan, reason: "confident" | "after_no"): Promise<void> {
+  /**
+   * Picks and DMs the next time. `accepted` is a suggested time the organizer said
+   * yes to: the search tries that window first, then the plan's usual one.
+   */
+  private async proposeRound(plan: Plan, reason: "confident" | "after_no", accepted: TimeWindow | null = null): Promise<void> {
     const now = this.now();
     const members = await this.repo.listMembers(plan.id);
     const roles = new Map(members.map((m) => [m.userId, m.role]));
+    // Calendars are read over the plan's window and the accepted one, so both are covered.
+    const span = [
+      [plan.request.windowStart, plan.request.windowEnd],
+      ...(accepted ? [[accepted.start, accepted.end]] : []),
+    ];
     const availability = await this.loadAvailability(
       this.repo,
       members.map((m) => m.userId),
-      new Date(plan.request.windowStart),
-      new Date(plan.request.windowEnd),
+      new Date(Math.min(...span.map(([s]) => Date.parse(s)))),
+      new Date(Math.max(...span.map(([, e]) => Date.parse(e)))),
     );
+    // Times people said they can't make count as busy for the rest of the plan.
+    for (const c of plan.constraints) {
+      const busy = availability.get(c.userId) ?? [];
+      availability.set(c.userId, [...busy, { start: new Date(c.start), end: new Date(c.end) }]);
+    }
 
     // Never offer a time twice: each round moves on to the next-best one.
     const previous = await this.repo.listSlots(plan.id);
@@ -510,15 +570,18 @@ export class Coordinator {
       const prefs = await this.repo.getPreferences(m.userId);
       if (prefs) preferences.set(m.userId, prefs);
     }
-    const ranked = scoreSlots({
-      request: plan.request,
-      timezone: plan.timezone,
-      availability,
-      roles,
-      exclude: previous.map((s) => ({ start: new Date(s.start), end: new Date(s.end) })),
-      notBefore: now,
-      preferences,
-    });
+    const rank = (request: ParsedRequest) =>
+      scoreSlots({
+        request,
+        timezone: plan.timezone,
+        availability,
+        roles,
+        exclude: previous.map((s) => ({ start: new Date(s.start), end: new Date(s.end) })),
+        notBefore: now,
+        preferences,
+      });
+    const narrowed = accepted ? rank(withWindow(plan.request, accepted)) : [];
+    const ranked = narrowed.length ? narrowed : rank(plan.request);
 
     if (ranked.length === 0) {
       if (previous.length) await this.startOrganizerPick(plan);
@@ -614,6 +677,10 @@ export class Coordinator {
       return;
     }
     if (member.timedOut) await this.repo.updateMember(plan.id, voter.id, { timedOut: false });
+    // "whoever can make it": an optional person who says no is out, with no follow-up and no new round.
+    if (recorded.vote === "no" && plan.attendance.kind === "whoever" && member.role === "optional") {
+      await this.repo.updateMember(plan.id, voter.id, { timedOut: true });
+    }
     // A reaction shows on the message itself; a typed answer gets a short confirmation.
     if (!msg.reaction) {
       await this.sayDirect(voter.address, {
@@ -644,13 +711,13 @@ export class Coordinator {
   }
 
   /** Re-evaluates the current round and acts on the outcome. */
-  private async advance(plan: Plan, deadlinePassed: boolean): Promise<void> {
+  private async advance(plan: Plan, deadlinePassed: boolean, askFollowUp = true): Promise<void> {
     const [slots, responses, members] = await Promise.all([
       this.repo.listSlots(plan.id, plan.round),
       this.repo.listResponses(plan.id),
       this.repo.listMembers(plan.id),
     ]);
-    const outcome = evaluateRound({ slots, responses, members, deadlinePassed });
+    const outcome = evaluateRound({ slots, responses, members, deadlinePassed, attendance: plan.attendance });
 
     switch (outcome.type) {
       case "wait":
@@ -659,9 +726,14 @@ export class Coordinator {
         await this.lockIn(plan, outcome.slotId);
         return;
       case "next_round": {
+        // An essential "no" first gets a chance to suggest a better time (not at a deadline).
+        const asked = deadlinePassed || !askFollowUp ? [] : essentialNos(slots, responses, members, plan.attendance);
+        if (asked.length && this.followUpWaitMs > 0) {
+          await this.startFollowUp(plan, asked);
+          return;
+        }
         // The next-best time, or the organizer's choice once none are left.
-        const next = await this.repo.updatePlan(plan.id, { round: plan.round + 1 });
-        await this.proposeRound(next, "after_no");
+        await this.endFollowUp(plan, null);
         return;
       }
     }
@@ -742,6 +814,190 @@ export class Coordinator {
     else if (inDm) await this.sayDirect(sender.address, { kind: "pick_invalid", activity: plan.request.activity, optionCount: options.length });
   }
 
+  // ─────────────────────────── follow-up ───────────────────────────
+
+  /**
+   * After an essential "no", ask the people who said no for a better time before
+   * moving on. The group hears nothing until the next round goes out.
+   */
+  private async startFollowUp(plan: Plan, askedIds: string[]): Promise<void> {
+    const deadline = new Date(this.now().getTime() + this.followUpWaitMs);
+    await this.repo.updatePlan(plan.id, {
+      status: "asking",
+      deadline: deadline.toISOString(),
+      followUp: { askedIds, pendingIds: askedIds, suggestion: null, accepted: null },
+    });
+    for (const id of askedIds) {
+      const user = await this.repo.getUser(id);
+      if (user) await this.sayDirect(user.address, { kind: "follow_up_ask" });
+    }
+  }
+
+  /**
+   * A reply to "is there a better time?": a constraint is saved for the plan, a
+   * suggested time goes to the organizer to decide, anything else moves on. Also
+   * the organizer's yes or no on a suggestion.
+   */
+  private async handleFollowUp(plan: Plan, sender: User, msg: InboundMessage): Promise<void> {
+    const follow = plan.followUp;
+    if (!follow) return;
+    const organizer = await this.repo.getUser(plan.organizerId);
+    const organizerName = organizer ? displayName(organizer) : "the organizer";
+
+    if (sender.id === plan.organizerId && follow.suggestion) {
+      const answer = parseVotes(msg)[0]?.vote;
+      if (answer === "yes") {
+        const window = follow.suggestion;
+        if (organizer) {
+          await this.sayDirect(organizer.address, {
+            kind: "follow_up_accepted",
+            activity: plan.request.activity,
+            label: this.describeWindow(window, plan.timezone),
+          });
+        }
+        await this.endFollowUp(plan, window);
+      } else if (answer === "no") {
+        await this.endFollowUp(plan, null);
+      }
+      return;
+    }
+
+    if (!follow.askedIds.includes(sender.id)) {
+      // Another essential member who says no while we wait gets the same question.
+      const member = (await this.repo.listMembers(plan.id)).find((m) => m.userId === sender.id);
+      const [slot] = await this.repo.listSlots(plan.id, plan.round);
+      if (member?.role === "essential" && slot && parseVotes(msg)[0]?.vote === "no") {
+        await this.repo.recordVote(plan.id, slot.id, sender.id, "no");
+        await this.repo.updatePlan(plan.id, {
+          followUp: {
+            ...follow,
+            askedIds: [...follow.askedIds, sender.id],
+            pendingIds: [...follow.pendingIds, sender.id],
+          },
+        });
+        await this.sayDirect(sender.address, { kind: "follow_up_ask" });
+        return;
+      }
+      await this.sayDirect(sender.address, { kind: "nothing_to_vote" });
+      return;
+    }
+    if (msg.reaction || !msg.text.trim()) return;
+    if (!follow.pendingIds.includes(sender.id)) {
+      // Already answered: a suggestion may still be with the organizer.
+      await this.sayDirect(
+        sender.address,
+        follow.suggestion ? { kind: "follow_up_waiting", organizerName } : { kind: "nothing_to_vote" },
+      );
+      return;
+    }
+    if (follow.suggestion) {
+      await this.sayDirect(sender.address, { kind: "follow_up_waiting", organizerName });
+      await this.finishReply(plan.id, sender.id);
+      return;
+    }
+
+    const meaning = await this.brain.interpret(msg.text, {
+      now: this.now(),
+      timezone: this.timezone,
+      window: planWindow(plan),
+    });
+    if (meaning.kind === "constraint") {
+      await this.saveConstraints(plan.id, sender, meaning.windows);
+      await this.sayDirect(sender.address, {
+        kind: "follow_up_constraint",
+        label: windowsLabel(meaning.windows, plan.timezone),
+      });
+      await this.finishReply(plan.id, sender.id);
+      return;
+    }
+    if (meaning.kind === "request") {
+      const r = meaning.request;
+      const suggestion = {
+        start: r.windowStart,
+        end: r.windowEnd,
+        from: r.timeRequested ? r.preferredStartHour : null,
+        to: r.timeRequested ? r.preferredEndHour : null,
+        suggestedBy: displayName(sender),
+      };
+      // The organizer decides, even outside the plan's window. If they can't be reached, the usual times go on.
+      const told = organizer
+        ? await this.sayDirect(organizer.address, {
+            kind: "follow_up_suggest",
+            activity: plan.request.activity,
+            suggestedBy: suggestion.suggestedBy,
+            label: this.describeWindow(suggestion, plan.timezone),
+          })
+        : null;
+      if (!told) {
+        await this.finishReply(plan.id, sender.id);
+        return;
+      }
+      await this.repo.updatePlan(plan.id, { followUp: { ...follow, suggestion } });
+      await this.finishReply(plan.id, sender.id);
+      await this.sayDirect(sender.address, { kind: "follow_up_passed", organizerName });
+      return;
+    }
+    // Nothing usable ("no idea", "whatever"): only this person's part is finished.
+    await this.finishReply(plan.id, sender.id);
+  }
+
+  /**
+   * Marks one person's reply done. The step moves on once everyone asked has
+   * replied and no suggestion is waiting on the organizer.
+   */
+  private async finishReply(planId: string, userId: string): Promise<void> {
+    const plan = await this.repo.getPlan(planId);
+    if (!plan?.followUp) return;
+    const follow = { ...plan.followUp, pendingIds: plan.followUp.pendingIds.filter((id) => id !== userId) };
+    if (follow.pendingIds.length === 0 && !follow.suggestion) {
+      await this.endFollowUp(plan, null);
+      return;
+    }
+    await this.repo.updatePlan(planId, { followUp: follow });
+  }
+
+  /**
+   * "@coral whoever's free" or "need at least 3", while a plan is open. The organizer's
+   * call, confirmed in one line. A lower bar can lock the current time now.
+   */
+  private async applyAttendance(plan: Plan, sender: User, attendance: Attendance): Promise<void> {
+    if (sender.id !== plan.organizerId) {
+      const organizer = await this.repo.getUser(plan.organizerId);
+      await this.say(plan.groupId, { kind: "organizer_only", organizerName: organizer ? displayName(organizer) : "the organizer" });
+      return;
+    }
+    const members = await this.repo.listMembers(plan.id);
+    const set = clampAttendance(attendance, members.length);
+    await this.repo.updatePlan(plan.id, { attendance: set });
+    await this.say(plan.groupId, { kind: "attendance_set", activity: plan.request.activity, attendance: set });
+    if (plan.status === "proposed") await this.advance({ ...plan, attendance: set }, false);
+  }
+
+  /** Saves a member's "can't make" windows for the plan. Only members' constraints count. */
+  private async saveConstraints(planId: string, user: User, windows: { start: string; end: string }[]): Promise<void> {
+    const plan = await this.repo.getPlan(planId);
+    if (!plan || !(await this.repo.listMembers(planId)).some((m) => m.userId === user.id)) return;
+    const added = windows.map((w) => ({ userId: user.id, start: w.start, end: w.end }));
+    await this.repo.updatePlan(planId, { constraints: [...plan.constraints, ...added] });
+  }
+
+  /** Leaves the follow-up step and proposes the next round, with the accepted window if there is one. */
+  private async endFollowUp(plan: Plan, accepted: TimeWindow | null): Promise<void> {
+    const next = await this.repo.updatePlan(plan.id, {
+      round: plan.round + 1,
+      status: "proposed",
+      deadline: null,
+      followUp: null,
+    });
+    await this.proposeRound(next, "after_no", accepted);
+  }
+
+  /** "on Thu, Dec 10, 5 PM–9 PM": a suggested window in the plan's timezone. */
+  private describeWindow(window: TimeWindow, timezone: string): string {
+    const day = windowLabel(window.start, window.end, timezone);
+    return window.from !== null && window.to !== null ? `${day}, ${clock(window.from)}–${clock(window.to)}` : day;
+  }
+
   private async fail(plan: Plan): Promise<void> {
     await this.repo.updatePlan(plan.id, { status: "failed", deadline: null });
     await this.say(plan.groupId, { kind: "failed", activity: plan.request.activity });
@@ -768,6 +1024,21 @@ export class Coordinator {
 
     if (plan.status === "collecting") {
       if (now >= deadline) await this.proposeRound(plan, "confident");
+      return;
+    }
+    if (plan.status === "asking") {
+      if (now < deadline) return;
+      // Nobody answered in time: a suggestion still waiting on the organizer is dropped.
+      const pending = plan.followUp?.suggestion;
+      const organizer = await this.repo.getUser(plan.organizerId);
+      if (pending && organizer) {
+        await this.sayDirect(organizer.address, {
+          kind: "follow_up_timeout",
+          activity: plan.request.activity,
+          label: this.describeWindow(pending, plan.timezone),
+        });
+      }
+      await this.endFollowUp(plan, null);
       return;
     }
     if (plan.status !== "proposed") return;
@@ -860,6 +1131,50 @@ function displayName(user: User): string {
 
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 const titleCase = (name: string) => name.replace(/\b\p{L}/gu, (c) => c.toUpperCase());
+
+/**
+ * Who gets asked for a better time: the essential members who said no to this
+ * round's time. Under "min", when no required person said no, everyone who did.
+ */
+function essentialNos(slots: CandidateSlot[], responses: Response[], members: PlanMember[], attendance: Attendance): string[] {
+  const roundSlots = new Set(slots.map((s) => s.id));
+  const said = (m: PlanMember) =>
+    !m.timedOut && responses.some((r) => r.userId === m.userId && r.vote === "no" && roundSlots.has(r.slotId));
+  const required = members.filter((m) => m.role === "essential" && said(m)).map((m) => m.userId);
+  if (required.length || attendance.kind !== "min") return required;
+  return members.filter(said).map((m) => m.userId);
+}
+
+/** A count can't be more people than are in the plan, or at least one. */
+function clampAttendance(a: Attendance, people: number): Attendance {
+  return a.kind === "min" ? { kind: "min", count: Math.max(1, Math.min(a.count, people)) } : a;
+}
+
+/** The request, narrowed to a suggested window and its hours (when it named a time). */
+function withWindow(request: ParsedRequest, window: TimeWindow): ParsedRequest {
+  return {
+    ...request,
+    windowStart: window.start,
+    windowEnd: window.end,
+    ...(window.from !== null && window.to !== null && { preferredStartHour: window.from, preferredEndHour: window.to }),
+  };
+}
+
+/** 17.5 → "5:30 PM". */
+function clock(hour: number): string {
+  const h = Math.floor(hour);
+  const m = Math.round((hour - h) * 60);
+  const suffix = h % 24 < 12 ? "AM" : "PM";
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return m ? `${h12}:${String(m).padStart(2, "0")} ${suffix}` : `${h12} ${suffix}`;
+}
+
+/** The plan's own window: day names in a reply resolve inside it first. */
+const planWindow = (plan: Plan) => ({ start: plan.request.windowStart, end: plan.request.windowEnd });
+
+function windowsLabel(windows: { start: string; end: string }[], timezone: string): string {
+  return windows.map((w) => windowLabel(w.start, w.end, timezone)).join(" and ");
+}
 
 function windowLabel(startIso: string, endIso: string, timezone: string): string {
   const fmt = new Intl.DateTimeFormat("en-US", { timeZone: timezone, weekday: "short", month: "short", day: "numeric" });

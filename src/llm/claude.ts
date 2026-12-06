@@ -3,7 +3,7 @@ import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
 import { normalizeBlock } from "../plans/preferences.ts";
 import type { RoleStatement } from "../plans/roles.ts";
-import type { ParsedRequest, PreferenceUpdate, WeeklyBlock } from "../types.ts";
+import type { Attendance, ParsedRequest, PreferenceUpdate, WeeklyBlock } from "../types.ts";
 import { zonedTimeToUtc } from "../time.ts";
 import type { BotMessage, Brain, Interpretation } from "./brain.ts";
 import { interpretWithRules } from "./interpret.ts";
@@ -25,7 +25,14 @@ const Day = z.enum(DAYS);
 // One structured call per @mention: what kind of message it is, plus the
 // fields for that kind. Fields for other kinds come back null/empty.
 const InterpretSchema = z.object({
-  kind: z.enum(["new_request", "role_change", "preference", "one_off_constraint", "other"]),
+  kind: z.enum(["new_request", "role_change", "preference", "one_off_constraint", "attendance_change", "other"]),
+  attendance: z
+    .object({
+      mode: z.enum(["everyone", "min", "whoever"]),
+      min_count: z.number().int().nullable().describe("min only: how many people have to make it."),
+    })
+    .nullable()
+    .describe("Who has to make it: new_request if it says so, or attendance_change."),
   request: z
     .object({
       activity: z.string().describe("Short lowercase noun phrase, e.g. 'dinner', 'board games', 'a hike'."),
@@ -93,6 +100,8 @@ Kinds:
 - role_change: only says whether specific people need to be there. Optional: "Sam is optional", "we don't need Priya", "I might not make it, don't wait for me" (the sender: "me"). Required: "Sam has to be there", "make sure Jordan can come". Only people named in the message or the sender; never invent names; ignore things that aren't people ("RSVP is optional").
 - preference: the sender's own recurring schedule. "never" holds times that don't work at all ("I don't do mornings" = every day 5-12, "not before 10" = every day 0-10, "nothing after 9pm" = every day 21-24, "no Sunday nights" = Sunday 21-24). preferred_times/preferred_days are soft likes ("I prefer evenings", "weekends only"; "only" is a strong like, not a never). Parts of day: morning 5-12, afternoon 12-17, evening 17-21, night 21-24.
 - one_off_constraint: the sender can't make specific dates or times ("I can't do this Saturday", "tomorrow morning is bad", "I'm out Friday night"). Give the concrete local windows.
+- attendance_change: only sets how many people have to make it. "whoever's free", "no worries if not everyone can come" = whoever (anyone who can't drops out). "need at least 3", "as long as 4 people can come" = min with min_count. "everyone has to make it" = everyone.
+- For new_request too: fill attendance when the message says who has to make it. Otherwise leave it null.
 - other: anything else, including a bare name or a greeting.
 
 For requests: interpret relative dates against the current local date and time you are given. Give the whole window people would consider, not a single time: for "dinner Saturday" the window is that Saturday from 00:00 to 24:00 and the preferred hours capture "dinner". Times outside the preferred hours are never proposed. Use the activity's usual hours (dinner 17-22, lunch 11-14, coffee 8-17), unless the message asks for a time or part of day ("dinner at 4", "brunch in the afternoon"): then set the preferred hours to cover exactly that and time_requested to true. If that time runs past midnight, extend the window end to cover it. Duration: what the activity typically takes (dinner ~120, coffee ~60, a hike ~180) unless the message says otherwise. If no time frame is given, use the next 7 days. Never start the window in the past.`;
@@ -117,7 +126,7 @@ function localToIso(local: string, timezone: string): string | null {
 
 type Interpreted = z.infer<typeof InterpretSchema>;
 
-function toRequest(out: NonNullable<Interpreted["request"]>, opts: { now: Date; timezone: string }): ParsedRequest | null {
+function toRequest(out: NonNullable<Interpreted["request"]>, opts: { now: Date; timezone: string; window?: { start: string; end: string } }): ParsedRequest | null {
   const windowStart = localToIso(out.window_start_local, opts.timezone);
   const windowEnd = localToIso(out.window_end_local, opts.timezone);
   if (!windowStart || !windowEnd || windowEnd <= windowStart) return null;
@@ -156,12 +165,19 @@ function toPreferenceUpdate(out: NonNullable<Interpreted["preference"]>): Prefer
   return Object.keys(update).length ? update : null;
 }
 
+/** "min" with a count, "everyone", or "whoever": null when the answer is unusable. */
+function toAttendance(a: { mode: "everyone" | "min" | "whoever"; min_count: number | null } | null): Attendance | null {
+  if (!a) return null;
+  if (a.mode === "min") return a.min_count && a.min_count >= 1 ? { kind: "min", count: a.min_count } : null;
+  return { kind: a.mode };
+}
+
 /** Claude's answer as an Interpretation, or null when it's unusable (then the rules' reading stands). */
-function toInterpretation(out: Interpreted, opts: { now: Date; timezone: string }): Interpretation | null {
+function toInterpretation(out: Interpreted, opts: { now: Date; timezone: string; window?: { start: string; end: string } }): Interpretation | null {
   switch (out.kind) {
     case "new_request": {
       const request = out.request && toRequest(out.request, opts);
-      return request ? { kind: "request", request, roles: toRoles(out.roles) } : null;
+      return request ? { kind: "request", request, roles: toRoles(out.roles), attendance: toAttendance(out.attendance) } : null;
     }
     case "role_change": {
       const roles = toRoles(out.roles);
@@ -179,6 +195,10 @@ function toInterpretation(out: Interpreted, opts: { now: Date; timezone: string 
       });
       return windows.length ? { kind: "constraint", windows } : null;
     }
+    case "attendance_change": {
+      const attendance = toAttendance(out.attendance);
+      return attendance ? { kind: "attendance", attendance } : null;
+    }
     case "other":
       return { kind: "other" };
   }
@@ -192,7 +212,7 @@ export class ClaudeBrain implements Brain {
   }
 
   /** Rules first; Claude only when they aren't confident; the rules' reading on any failure. */
-  async interpret(text: string, opts: { now: Date; timezone: string }): Promise<Interpretation> {
+  async interpret(text: string, opts: { now: Date; timezone: string; window?: { start: string; end: string } }): Promise<Interpretation> {
     const rules = interpretWithRules(text, opts);
     if (rules.confident) return rules.result;
 
@@ -211,7 +231,11 @@ export class ClaudeBrain implements Brain {
         messages: [
           {
             role: "user",
-            content: `Current local time: ${nowLocal} (${opts.timezone}).\n\nMessage: ${text}`,
+            content: `Current local time: ${nowLocal} (${opts.timezone}).${
+              opts.window
+                ? `\nThe plan being discussed runs ${new Date(opts.window.start).toISOString()} to ${new Date(opts.window.end).toISOString()}. A day name ("Saturday") means the day inside that window; only use a date outside it if no day inside it matches.`
+                : ""
+            }\n\nMessage: ${text}`,
           },
         ],
       });
@@ -232,7 +256,9 @@ export class ClaudeBrain implements Brain {
       message.kind === "role_question" ||
       message.kind === "duration_check" ||
       message.kind === "duration_unclear" ||
-      message.kind === "preferences_saved"
+      message.kind === "preferences_saved" ||
+      message.kind === "attendance_set" ||
+      message.kind.startsWith("follow_up_")
     ) {
       return draft;
     }

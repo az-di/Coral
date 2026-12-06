@@ -1,4 +1,4 @@
-import type { CandidateSlot, PlanMember, Response, Vote } from "../types.ts";
+import { EVERYONE, type Attendance, type CandidateSlot, type PlanMember, type Response, type Vote } from "../types.ts";
 
 // Pure decision rules for the plan state machine. No I/O, so every policy in
 // the product spec is unit-testable in isolation.
@@ -77,7 +77,7 @@ const byScore = (a: SlotTally, b: SlotTally) =>
   b.score - a.score || Date.parse(a.slot.start) - Date.parse(b.slot.start);
 
 /** A slot no essential member said no to, with at least one yes/maybe. */
-const isViable = (t: SlotTally) => !t.essentialNo && t.yes + t.maybe > 0;
+const hasSupport = (t: SlotTally) => !t.essentialNo && t.yes + t.maybe > 0;
 
 export type RoundOutcome =
   | { type: "wait" }
@@ -87,30 +87,35 @@ export type RoundOutcome =
 /**
  * Decides what happens after a vote or a deadline.
  *
- * Quorum defaults to everyone. Before the deadline there are two shortcuts:
- * a slot every active essential member said yes or maybe to locks
- * immediately; if every slot already has an essential "no", the round moves
- * on to the next time. Otherwise we wait for the deadline.
+ * Who counts (quorum): under "everyone", the active essential members (everyone
+ * active if there are none). Under "whoever", every member who hasn't said they're
+ * out. Under "min", the essential members, and the time needs `count` yes/maybe.
  *
- * An option someone skipped is "no response" from them, not a "no". A slot
- * is viable when no essential member said no and it has at least one
- * yes/maybe. The best viable slot (yes + ½ maybe, earliest on ties) wins.
- * There is no round limit: the next round finds the next-best time, and the
- * coordinator hands the organizer a choice once no times are left.
+ * Before the deadline, a slot every quorum member said yes or maybe to locks at
+ * once (under "min", only with enough yes/maybe). A slot is blocked when an
+ * essential member said no, or, under "min", when the "no"s leave fewer than
+ * `count` people who could still make it. If every slot is blocked, the round
+ * moves on at once; otherwise we wait for the deadline.
+ *
+ * An option someone skipped is "no response", not a "no". At the deadline the
+ * best supported slot (yes + ½ maybe, earliest on ties) locks; under "min" it
+ * also needs `count` yes/maybe. There is no round limit: the next round finds the
+ * next-best time, and the coordinator hands the organizer a choice once none are left.
  */
 export function evaluateRound(input: {
   slots: CandidateSlot[];
   responses: Response[];
   members: PlanMember[];
   deadlinePassed: boolean;
+  attendance?: Attendance;
 }): RoundOutcome {
   const { slots, responses, members } = input;
+  const attendance = input.attendance ?? EVERYONE;
   if (slots.length === 0) return { type: "next_round" };
 
   const active = members.filter((m) => !m.timedOut);
   const essential = active.filter((m) => m.role === "essential");
-  // If everyone left is optional, they all count.
-  const quorum = essential.length ? essential : active;
+  const quorum = attendance.kind === "whoever" ? active : essential.length ? essential : active;
   const voteOf = (userId: string, slotId: string) =>
     responses.find((r) => r.userId === userId && r.slotId === slotId)?.vote;
 
@@ -120,15 +125,18 @@ export function evaluateRound(input: {
     const v = voteOf(userId, slotId);
     return v === "yes" || v === "maybe";
   };
+  const minCount = attendance.kind === "min" ? attendance.count : 0;
+  const enough = (t: SlotTally) => t.yes + t.maybe >= minCount;
   const agreed = tallies
-    .filter((t) => quorum.length > 0 && quorum.every((m) => canMake(m.userId, t.slot.id)))
+    .filter((t) => quorum.length > 0 && quorum.every((m) => canMake(m.userId, t.slot.id)) && enough(t))
     .sort(byScore);
   if (agreed.length) return { type: "lock", slotId: agreed[0].slot.id };
 
-  const allBlocked = tallies.every((t) => t.essentialNo);
-  if (!input.deadlinePassed && !allBlocked) return { type: "wait" };
+  const blocked = (t: SlotTally) =>
+    t.essentialNo || (attendance.kind === "min" && active.length - t.no < minCount);
+  if (!input.deadlinePassed && !tallies.every(blocked)) return { type: "wait" };
 
-  const viable = tallies.filter(isViable).sort(byScore);
+  const viable = tallies.filter((t) => hasSupport(t) && enough(t)).sort(byScore);
   if (viable.length) return { type: "lock", slotId: viable[0].slot.id };
   return { type: "next_round" };
 }

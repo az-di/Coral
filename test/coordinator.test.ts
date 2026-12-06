@@ -64,6 +64,14 @@ const proposals = (m: ConsoleMessenger) => m.outbox.filter((o) => o.kind === "di
 /** The proposed times, in order, once each (every member gets the same one). */
 const proposedTimes = (m: ConsoleMessenger) => [...new Set(proposals(m).map((o) => o.content.split("\n\n")[1]))];
 const reminderDms = (m: ConsoleMessenger) => m.outbox.filter((o) => o.kind === "direct" && /Voting closes/.test(o.content));
+/** The question sent to someone who said no: "is there a time that works better?" */
+const followUpAsks = (m: ConsoleMessenger) => m.outbox.filter((o) => o.kind === "direct" && /works better for you/.test(o.content));
+
+/** Lets the follow-up wait (30 min by default) run out, so the next round goes out. */
+const letFollowUpLapse = async (ctx: { advance: (ms: number) => void; coordinator: Coordinator }) => {
+  ctx.advance(31 * 60_000);
+  await ctx.coordinator.tick();
+};
 
 test("happy path: request → one time, sent to each member privately → votes → locked", async () => {
   const { repo, messenger, send, dm, plan } = setup();
@@ -121,10 +129,12 @@ test("a private reply that isn't a vote asks again", async () => {
 });
 
 test("a vote on a time from an earlier round is turned away with the current time", async () => {
-  const { repo, messenger, send, dm, plan } = setup();
+  const ctx = setup();
+  const { repo, messenger, send, dm, plan } = ctx;
   await send(ALICE, "@coral dinner next weekend");
   const old = proposals(messenger).find((o) => o.to === CARA)!;
   await dm(BOB, "no");
+  await letFollowUpLapse(ctx);
   assert.equal((await plan()).round, 2);
 
   await dm(CARA, "", { reaction: "like", reply_to: { message_handle: old.messageHandle } });
@@ -134,9 +144,11 @@ test("a vote on a time from an earlier round is turned away with the current tim
 });
 
 test("an essential no moves on to round 2 with the next-best time", async () => {
-  const { repo, messenger, send, dm, plan } = setup();
+  const ctx = setup();
+  const { repo, messenger, send, dm, plan } = ctx;
   await send(ALICE, "@coral dinner next weekend");
   await dm(BOB, "no");
+  await letFollowUpLapse(ctx);
 
   const p = await plan();
   assert.equal(p.round, 2);
@@ -153,11 +165,14 @@ test("an essential no moves on to round 2 with the next-best time", async () => 
 });
 
 test("once every dinner-time slot is turned down, the organizer picks instead of off-hours times", async () => {
-  const { repo, messenger, send, dm, plan } = setup();
+  const ctx = setup();
+  const { repo, messenger, send, dm, plan } = ctx;
   await send(ALICE, "@coral dinner tomorrow");
   await dm(BOB, "no");
+  await letFollowUpLapse(ctx);
   assert.equal((await plan()).round, 2);
   await dm(BOB, "no");
+  await letFollowUpLapse(ctx);
 
   const p = await plan();
   assert.equal(p.status, "organizer_pick");
@@ -207,10 +222,14 @@ test("\"tomorrow\" uses the real date when no clock is injected", async () => {
 });
 
 test("there's no round limit: it keeps offering the next time until none are left, then the organizer picks", async () => {
-  const { repo, messenger, send, dm, plan } = setup();
+  const ctx = setup();
+  const { repo, messenger, send, dm, plan } = ctx;
   await send(ALICE, "@coral dinner next weekend");
   await dm(ALICE, "yes");
-  for (let i = 0; i < 20 && (await plan()).status === "proposed"; i++) await dm(BOB, "no");
+  for (let i = 0; i < 40 && (await plan()).status !== "organizer_pick"; i++) {
+    if ((await plan()).status === "proposed") await dm(BOB, "no");
+    else await letFollowUpLapse(ctx);
+  }
 
   const p = await plan();
   assert.equal(p.status, "organizer_pick");
@@ -530,14 +549,15 @@ test("a one-off constraint with no plan open doesn't start one", async () => {
 });
 
 test("a one-off constraint during a plan is a 'no' on the time if it matches, which moves on", async () => {
-  const { repo, messenger, send, plan } = setup();
+  const ctx = setup();
+  const { repo, messenger, send, plan } = ctx;
   await repo.upsertUserByAddress(CARA, { name: "Cara" });
   await send(ALICE, "@coral dinner next weekend"); // Sat Nov 7 – Sun Nov 8
   const [first] = repo.slots;
   const day = (iso: string) => localParts(new Date(iso), "America/Los_Angeles").weekday;
   assert.equal(day(first.start), 6, "Saturday first");
 
-  await send(CARA, "@coral I can't do next sunday");
+  await send(CARA, "@coral I can't do next friday");
   assert.match(messenger.outbox.at(-1)!.content, /The current time isn't then\./);
   assert.equal(repo.responses.length, 0);
 
@@ -549,7 +569,10 @@ test("a one-off constraint during a plan is a 'no' on the time if it matches, wh
   );
   assert.ok(messenger.outbox.some((o) => /^Got it, Cara: marked you as a no for the current time\./.test(o.content)));
   assert.equal(repo.preferences.size, 0, "plan-scoped only");
-  assert.equal((await plan()).round, 2, "an essential no moves on right away");
+  // A constraint is saved for the plan, and its "no" moves on at once: no "works better?" DM.
+  assert.equal(followUpAsks(messenger).length, 0, "no follow-up question for a group constraint");
+  assert.equal((await plan()).status, "proposed");
+  assert.equal((await plan()).round, 2);
 });
 
 test("a constraint that matches no current option says so and changes nothing", async () => {
@@ -558,4 +581,206 @@ test("a constraint that matches no current option says so and changes nothing", 
   await send(BOB, "@coral I'm busy tomorrow");
   assert.equal(repo.responses.length, 0);
   assert.match(messenger.outbox.at(-1)!.content, /The current time isn't then\./);
+});
+
+// ─── the follow-up after an essential "no" ───
+
+const weekdayOf = (iso: string) => localParts(new Date(iso), "America/Los_Angeles").weekday;
+const groupMessageCount = (m: ConsoleMessenger) => m.outbox.filter((o) => o.kind === "group").length;
+
+test("follow-up: a constraint reply is saved for the plan, and the next time avoids it", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  assert.equal(weekdayOf(repo.slots[0].start), 6, "Saturday first");
+  const groupBefore = groupMessageCount(messenger);
+
+  await dm(BOB, "no");
+  assert.equal((await plan()).status, "asking");
+  assert.equal(followUpAsks(messenger).length, 1, "Bob is asked for a better time, privately");
+  await dm(BOB, "I can't do Saturday");
+
+  const p = await plan();
+  assert.equal(p.status, "proposed");
+  assert.equal(p.round, 2);
+  const bob = await repo.upsertUserByAddress(BOB);
+  assert.deepEqual(p.constraints.map((c) => c.userId), [bob.id], "saved for the rest of the plan");
+  assert.equal(weekdayOf(repo.slots.find((s) => s.round === 2)!.start), 0, "round 2 is Sunday, not Saturday");
+  assert.equal(groupMessageCount(messenger), groupBefore, "the group hears nothing until the next round");
+});
+
+test("follow-up: a suggested time goes to the organizer, and the next round uses it only if they say yes", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(BOB, "no");
+  const groupBefore = groupMessageCount(messenger);
+
+  await dm(BOB, "Sunday evening works better");
+  assert.equal(groupMessageCount(messenger), groupBefore, "still nothing for the group");
+  const toOrganizer = messenger.outbox.filter((o) => o.kind === "direct" && o.to === ALICE && /suggested .* instead/.test(o.content));
+  assert.equal(toOrganizer.length, 1, "the organizer decides");
+  assert.match(toOrganizer[0].content, /suggested on Sun, Nov 8, 5 PM–10 PM instead, for dinner\. Should I try for that time\?/);
+  assert.equal((await plan()).status, "asking", "waiting on the organizer");
+
+  await dm(ALICE, "yes");
+  const p = await plan();
+  assert.equal(p.round, 2);
+  const round2 = repo.slots.find((s) => s.round === 2)!;
+  assert.equal(weekdayOf(round2.start), 0, "round 2 is on Sunday");
+  const hour = localHour(new Date(round2.start), "America/Los_Angeles");
+  assert.ok(hour >= 17 && hour + 2 <= 22, `round 2 is in the suggested evening: ${hour}`);
+});
+
+test("follow-up: if the organizer says no to a suggestion, the usual next time goes out", async () => {
+  const { repo, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(BOB, "no");
+  await dm(BOB, "Sunday evening works better");
+  await dm(ALICE, "no");
+
+  const p = await plan();
+  assert.equal(p.status, "proposed");
+  assert.equal(p.round, 2);
+  assert.equal(repo.slots.filter((s) => s.round === 2).length, 1);
+});
+
+test("follow-up: no reply in time moves on, and the organizer hears about an unanswered suggestion", async () => {
+  const ctx = setup();
+  const { messenger, send, dm, plan, advance, coordinator } = ctx;
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(BOB, "no");
+  await dm(BOB, "Sunday evening works better");
+
+  advance(29 * 60_000);
+  await coordinator.tick();
+  assert.equal((await plan()).status, "asking", "still inside the 30-minute wait");
+
+  advance(2 * 60_000);
+  await coordinator.tick();
+  assert.equal((await plan()).round, 2, "the wait ran out, so round 2 went out");
+  assert.ok(
+    messenger.outbox.some((o) => o.to === ALICE && /^I didn't hear back about on Sun, Nov 8, 5 PM–10 PM, so I'll keep to the usual times for dinner\./.test(o.content)),
+    "the organizer is told the suggestion wasn't answered",
+  );
+});
+
+test("follow-up: a reply with nothing usable ('no idea') moves on right away", async () => {
+  const { send, dm, plan, messenger } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(BOB, "no");
+  await dm(BOB, "no idea");
+
+  assert.equal((await plan()).round, 2, "no wait once there's nothing to wait for");
+  assert.equal((await plan()).status, "proposed");
+  assert.equal(followUpAsks(messenger).length, 1);
+});
+
+test("follow-up: with several no voters, the step waits until each has replied; one unhelpful reply only finishes that person", async () => {
+  const { send, dm, plan, messenger, repo } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(CARA, "no");
+  assert.equal((await plan()).status, "asking");
+  await dm(BOB, "no"); // during the wait: Bob is asked too
+  assert.equal(followUpAsks(messenger).length, 2, "both no voters are asked");
+
+  await dm(CARA, "no idea");
+  assert.equal((await plan()).status, "asking", "Cara's reply doesn't end it while Bob is still to answer");
+
+  await dm(BOB, "I can't do Saturday");
+  const p = await plan();
+  assert.equal(p.status, "proposed");
+  assert.equal(p.round, 2);
+  assert.equal(repo.slots.find((s) => s.round === 2) !== undefined, true);
+});
+
+// ─── attendance modes, end to end ───
+
+test("attendance: min N locks as soon as N people can make it, with the required people in", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
+  await repo.upsertUserByAddress(CARA, { name: "Cara" });
+  await send(ALICE, "@coral dinner next weekend, need at least 2, Cara is optional");
+
+  assert.deepEqual((await plan()).attendance, { kind: "min", count: 2 });
+  assert.ok(
+    messenger.outbox.some((o) => o.kind === "group" && /lock dinner as soon as 2 people can make it/.test(o.content)),
+    "the mode is confirmed in one line in the group",
+  );
+  await dm(ALICE, "yes");
+  assert.equal((await plan()).status, "proposed");
+  await dm(BOB, "yes");
+  assert.equal((await plan()).status, "locked", "locked with Cara, who is optional, still silent");
+});
+
+test("attendance: min N still needs the required people", async () => {
+  const { send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend, need at least 2");
+  await dm(ALICE, "yes");
+  await dm(BOB, "yes");
+  assert.equal((await plan()).status, "proposed", "Cara is required and hasn't said yes");
+});
+
+test("attendance: min N, an optional no that keeps N reachable doesn't trigger a follow-up", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
+  await repo.upsertUserByAddress(CARA, { name: "Cara" });
+  await send(ALICE, "@coral dinner next weekend, need at least 2, Cara is optional");
+  await dm(CARA, "no");
+  assert.equal((await plan()).status, "proposed");
+  assert.equal(followUpAsks(messenger).length, 0);
+});
+
+test("attendance: min N, an optional no that drops the time below N asks for a better time", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
+  await repo.upsertUserByAddress(CARA, { name: "Cara" });
+  await send(ALICE, "@coral dinner next weekend, need at least 3, Cara is optional");
+  await dm(CARA, "no");
+  assert.equal((await plan()).status, "asking");
+  assert.equal(followUpAsks(messenger).length, 1, "Cara is asked, since her no drops the time below 3");
+});
+
+test("attendance: whoever, an optional no is out, with no follow-up and no new round", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
+  await repo.upsertUserByAddress(CARA, { name: "Cara" });
+  await send(ALICE, "@coral dinner next weekend, whoever's free, Cara is optional");
+  await dm(CARA, "no");
+
+  assert.equal((await plan()).status, "proposed");
+  assert.equal((await plan()).round, 1, "no new round");
+  assert.equal(followUpAsks(messenger).length, 0, "no follow-up");
+  await dm(ALICE, "yes");
+  await dm(BOB, "yes");
+  assert.equal((await plan()).status, "locked", "the people still in decide");
+});
+
+test("attendance: whoever, a required person's no still gets the follow-up", async () => {
+  const { messenger, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend, whoever's free");
+  await dm(BOB, "no");
+  assert.equal((await plan()).status, "asking");
+  assert.equal(followUpAsks(messenger).length, 1);
+});
+
+test("attendance: whoever, at the deadline the time with the most yes and maybe locks", async () => {
+  const ctx = setup();
+  const { repo, send, dm, plan, advance, coordinator } = ctx;
+  await send(ALICE, "@coral dinner next weekend, whoever's free");
+  await dm(ALICE, "yes");
+  await dm(BOB, "maybe");
+  // Cara never answers: at the deadline she's out and the time locks with the people who said yes or maybe.
+  const p = await plan();
+  advance(Date.parse(p.deadline!) - Date.parse(p.roundStartedAt!) + 1000);
+  await coordinator.tick();
+  assert.equal((await plan()).status, "locked");
+  assert.equal(repo.slots.find((s) => s.id === (repo.plans.get(p.id)!.lockedSlotId))!.round, 1);
+});
+
+test("attendance: only the organizer can change it mid-plan, and the change is confirmed in the group", async () => {
+  const { repo, messenger, send, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await send(BOB, "@coral whoever's free");
+  assert.deepEqual((await plan()).attendance, { kind: "everyone" });
+  assert.ok(messenger.outbox.some((o) => /can change who's required/.test(o.content)), "turned away, in the group");
+
+  await send(ALICE, "@coral whoever's free");
+  assert.deepEqual((await plan()).attendance, { kind: "whoever" });
+  assert.match(messenger.outbox.at(-1)!.content, /^Got it: whoever can make dinner\./);
+  assert.equal(repo.plans.size, 1);
 });

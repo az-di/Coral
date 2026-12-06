@@ -1,4 +1,5 @@
 import { config } from "../config.ts";
+import type { Attendance } from "../types.ts";
 import type { BotMessage } from "./brain.ts";
 
 // Deterministic copy for every bot message. Used directly when Claude isn't
@@ -9,6 +10,13 @@ const list = (names: string[], joiner = "and") =>
 const orList = (names: string[]) => list(names, "or");
 const mention = () => `@${config.botName}`;
 const howToVote = (reactions = true) => (reactions ? "👍 yes, 👎 no, ❓ maybe." : "Reply yes, no, or maybe.");
+
+/** One line confirming who has to make it. */
+function attendanceText(a: Attendance, activity: string): string {
+  if (a.kind === "min") return `Got it: I'll lock ${activity} as soon as ${a.count} ${a.count === 1 ? "person can" : "people can"} make it.`;
+  if (a.kind === "whoever") return `Got it: whoever can make ${activity}. Anyone who can't is out, and I'll go with the time the most people can make.`;
+  return `Got it: everyone needs to be able to make ${activity}.`;
+}
 
 export function renderTemplate(m: BotMessage): string {
   switch (m.kind) {
@@ -122,6 +130,22 @@ ${howToVote(m.reactions)} Please answer by ${m.deadlineLabel}.`;
       return `For ${m.activity}, reply with a number from 1 to ${m.optionCount} to pick a time.`;
     case "organizer_only":
       return `Only ${m.organizerName}, who started this plan, can change who's required.`;
+    case "attendance_set":
+      return attendanceText(m.attendance, m.activity);
+    case "follow_up_ask":
+      return "Got it. Is there a time that works better for you? Reply with a time, or tell me when you're busy.";
+    case "follow_up_constraint":
+      return `Thanks, I'll avoid times ${m.label} when I suggest the next one.`;
+    case "follow_up_passed":
+      return `Thanks! I've passed that along to ${m.organizerName} to decide.`;
+    case "follow_up_waiting":
+      return `I've already passed that along to ${m.organizerName}.`;
+    case "follow_up_suggest":
+      return `${m.suggestedBy} suggested ${m.label} instead, for ${m.activity}. Should I try for that time? Reply yes or no.`;
+    case "follow_up_accepted":
+      return `Okay, I'll look for ${m.activity} times ${m.label} next.`;
+    case "follow_up_timeout":
+      return `I didn't hear back about ${m.label}, so I'll keep to the usual times for ${m.activity}.`;
   }
 }
 

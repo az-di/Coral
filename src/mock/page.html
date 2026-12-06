@@ -1057,7 +1057,7 @@
     ahead.textContent = `+${duration(clockSkew)}`;
 
     const p = S.plan;
-    const open = p && ["collecting", "proposed", "organizer_pick"].includes(p.status);
+    const open = p && ["collecting", "proposed", "asking", "organizer_pick"].includes(p.status);
     $("to-deadline").disabled = !(open && p.deadline);
     $("deadline-note").textContent =
       open && p.deadline
@@ -1068,6 +1068,7 @@
   const STATUS = {
     collecting: "Waiting on calendars",
     proposed: "Voting",
+    asking: "Asking for a better time",
     organizer_pick: "Organizer picking",
     locked: "Locked in",
     failed: "No time found",
@@ -1098,6 +1099,8 @@
     status.append(el("span", "pill " + p.status, label ?? p.status));
     status.append(el("span", "activity", p.activity));
     if (p.status === "proposed") status.append(el("span", "muted", `Round ${p.round}`));
+    const who = p.attendance?.kind === "min" ? `Lock at ${p.attendance.count} yes or maybe` : p.attendance?.kind === "whoever" ? "Whoever can make it" : "Everyone";
+    status.append(el("span", "muted attendance", who));
     box.append(status);
     if (p.lockedLabel) box.append(el("div", "locked-line", `🎉 ${p.lockedLabel}`));
 

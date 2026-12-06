@@ -1,5 +1,5 @@
 import type { RoleStatement } from "../plans/roles.ts";
-import type { MemberRole, ParsedRequest, PreferenceUpdate, Vote } from "../types.ts";
+import type { Attendance, MemberRole, ParsedRequest, PreferenceUpdate, Vote } from "../types.ts";
 
 // The coordinator's interface to language: turning a request into structure,
 // and structure into friendly text. Claude implements it; templates + rules
@@ -74,12 +74,30 @@ export type BotMessage =
   | { kind: "vote_which"; activities: string[] }
   /** In a plan, but there's no time to vote on yet. */
   | { kind: "nothing_to_vote" }
-  | { kind: "pick_invalid"; activity: string; optionCount: number };
+  | { kind: "pick_invalid"; activity: string; optionCount: number }
+  | { kind: "attendance_set"; activity: string; attendance: Attendance }
+  // The "is there a time that works better?" step. Exact copy, never rewritten.
+  /** To an essential member who said no. */
+  | { kind: "follow_up_ask" }
+  /** To the member: the times they can't make are saved for the rest of the plan. */
+  | { kind: "follow_up_constraint"; label: string }
+  /** To the member: their suggested time went to the organizer. */
+  | { kind: "follow_up_passed"; organizerName: string }
+  /** To the member, who replied again while the organizer is still deciding. */
+  | { kind: "follow_up_waiting"; organizerName: string }
+  /** To the organizer: a member suggested a time. Reply yes or no. */
+  | { kind: "follow_up_suggest"; activity: string; suggestedBy: string; label: string }
+  /** To the organizer: the suggested time is in use for the next round. */
+  | { kind: "follow_up_accepted"; activity: string; label: string }
+  /** To the organizer: no answer about a suggested time, so the usual times go on. */
+  | { kind: "follow_up_timeout"; activity: string; label: string };
 
 /** What an @mention is, with the fields for that kind. */
 export type Interpretation =
   /** "dinner next weekend", possibly with "Sam is optional" inline. */
-  | { kind: "request"; request: ParsedRequest; roles: RoleStatement[] }
+  | { kind: "request"; request: ParsedRequest; roles: RoleStatement[]; attendance?: Attendance | null }
+  /** "whoever's free", "need at least 3": how many people have to make it, for the open plan. */
+  | { kind: "attendance"; attendance: Attendance }
   /** "Sam is optional" on its own. */
   | { kind: "roles"; roles: RoleStatement[] }
   /** "I don't do mornings": the sender's standing schedule. */
@@ -90,6 +108,6 @@ export type Interpretation =
 
 export interface Brain {
   /** One parse per @mention (the mention itself already stripped). */
-  interpret(text: string, opts: { now: Date; timezone: string }): Promise<Interpretation>;
+  interpret(text: string, opts: { now: Date; timezone: string; window?: { start: string; end: string } }): Promise<Interpretation>;
   compose(message: BotMessage): Promise<string>;
 }

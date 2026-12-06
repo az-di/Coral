@@ -1,10 +1,49 @@
 // Shared domain types. Field names mirror the Postgres columns in
 // supabase/migrations/001_init.sql (snake_case there, camelCase here).
 
-export type PlanStatus = "collecting" | "proposed" | "organizer_pick" | "locked" | "failed";
+export type PlanStatus = "collecting" | "proposed" | "asking" | "organizer_pick" | "locked" | "failed";
 
 /** Statuses where the plan is still in progress (at most one per group). */
-export const OPEN_STATUSES: PlanStatus[] = ["collecting", "proposed", "organizer_pick"];
+export const OPEN_STATUSES: PlanStatus[] = ["collecting", "proposed", "asking", "organizer_pick"];
+
+/**
+ * How many people have to make it. `everyone` is the default. `min` locks once
+ * `count` people say yes or maybe. `whoever` lets anyone who can't drop out.
+ * Required (essential) people must be in under every mode.
+ */
+export type Attendance = { kind: "everyone" } | { kind: "min"; count: number } | { kind: "whoever" };
+
+export const EVERYONE: Attendance = { kind: "everyone" };
+
+/** A window of time, with optional local hours ("Thursday evening" → 17–21). */
+export interface TimeWindow {
+  start: string; // ISO
+  end: string; // ISO
+  from: number | null;
+  to: number | null;
+}
+
+/** A time someone can't make. Plan-wide: it applies to every later round. */
+export interface Constraint {
+  userId: string;
+  start: string; // ISO
+  end: string; // ISO
+}
+
+/**
+ * The "is there a time that works better?" step after an essential no. Only
+ * exists while the plan is `asking`.
+ */
+export interface FollowUp {
+  /** Essential members who said no, and were asked. */
+  askedIds: string[];
+  /** Those asked who haven't replied yet. The step moves on when this is empty. */
+  pendingIds: string[];
+  /** A time someone suggested, waiting on the organizer's yes or no. */
+  suggestion: (TimeWindow & { suggestedBy: string }) | null;
+  /** The organizer said yes: the next round is looked for in this window. */
+  accepted: TimeWindow | null;
+}
 
 export type Vote = "yes" | "no" | "maybe";
 
@@ -63,6 +102,11 @@ export interface Plan {
   lockedSlotId: string | null;
   /** Role changes waiting on a name the bot couldn't match yet. */
   pendingRoles: PendingRole[];
+  /** Times people said they can't make, kept for every round. */
+  constraints: Constraint[];
+  attendance: Attendance;
+  /** Only while `asking`. */
+  followUp: FollowUp | null;
   createdAt: string;
   updatedAt: string;
 }

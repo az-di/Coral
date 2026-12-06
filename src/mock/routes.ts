@@ -63,6 +63,7 @@ export function createMockRouter(deps: MockDemoDeps): Router {
     const locked = plan.lockedSlotId ? (await repo.listSlots(plan.id)).find((s) => s.id === plan.lockedSlotId) : null;
     return {
       status: plan.status,
+      attendance: plan.attendance,
       round: plan.round,
       activity: plan.request.activity,
       durationConfirmed: plan.request.durationConfirmed ?? false,

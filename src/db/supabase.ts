@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Repo } from "./repo.ts";
-import { OPEN_STATUSES } from "../types.ts";
+import { EVERYONE, OPEN_STATUSES } from "../types.ts";
 import type {
   CalendarConnection,
   CandidateSlot,
@@ -55,6 +55,9 @@ const toPlan = (r: Row): Plan => ({
   roundStartedAt: r.round_started_at,
   lockedSlotId: r.locked_slot_id,
   pendingRoles: r.pending_roles ?? [],
+  constraints: r.constraints ?? [],
+  followUp: r.follow_up ?? null,
+  attendance: r.attendance ?? EVERYONE,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -73,6 +76,9 @@ const fromPlan = (p: Partial<Plan>): Row =>
     round_started_at: p.roundStartedAt,
     locked_slot_id: p.lockedSlotId,
     pending_roles: p.pendingRoles,
+    constraints: p.constraints,
+    follow_up: p.followUp,
+    attendance: p.attendance,
   });
 
 const toMember = (r: Row): PlanMember => ({
