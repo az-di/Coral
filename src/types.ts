@@ -69,7 +69,7 @@ export interface Plan {
 
 /**
  * "Sam is optional" where Sam was unknown (no candidates; applied when someone
- * says "@planner I'm Sam") or ambiguous (candidates; applied when the
+ * says "@coral I'm Sam") or ambiguous (candidates; applied when the
  * organizer names one).
  */
 export interface PendingRole {

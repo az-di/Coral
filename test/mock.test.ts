@@ -124,7 +124,7 @@ test("mock chat runs a full plan through the real webhook path", async (t) => {
   assert.equal(page.status, 200);
   assert.match(await page.text(), /<title>Mock Group Chat<\/title>/);
 
-  assert.equal((await post("/mock/api/send", { from: MAYA, text: "@planner dinner next weekend" })).status, 200);
+  assert.equal((await post("/mock/api/send", { from: MAYA, text: "@coral dinner next weekend" })).status, 200);
   // The request didn't say how long, so Maya is asked to confirm a guess before any time goes out.
   await until(() => chat.messages.some((m) => /^Maya, how long should dinner take\? I'm guessing about 2 hours\./.test(m.text)), "the length question");
   const state = async () => (await (await fetch(`${base}/mock/api/state`)).json()) as any;
@@ -177,7 +177,7 @@ test("mock chat runs a full plan through the real webhook path", async (t) => {
 
   // A fresh plan works after reset (handles stay unique for the deduper).
   clock.advance(Date.parse("2026-10-28T17:00:00Z") - Date.now());
-  await post("/mock/api/send", { from: JORDAN, text: "@planner dinner for 2 hours next weekend" });
+  await post("/mock/api/send", { from: JORDAN, text: "@coral dinner for 2 hours next weekend" });
   await until(() => proposedTimes(chat).length === 1, "a new proposal, with no length question since the request said");
 });
 
@@ -206,7 +206,7 @@ test("mock data: a no moves on to the next dinner time", async (t) => {
   const { chat, post, close } = mock;
   t.after(close);
 
-  await startPlan(mock, MAYA, "@planner dinner next weekend");
+  await startPlan(mock, MAYA, "@coral dinner next weekend");
   await until(() => proposalsTo(chat, SAM).length === 1, "round 1");
   await post("/mock/api/react", { from: SAM, target: proposalsTo(chat, SAM)[0].handle, emoji: "👎" });
   await until(() => MOCK_USERS.every((u) => proposalsTo(chat, u.phone).length === 2), "round 2, sent to everyone");
@@ -224,7 +224,7 @@ test("mock data: after every dinner time is turned down, the organizer picks", a
   const { chat, repo, post, close } = mock;
   t.after(close);
 
-  await startPlan(mock, MAYA, "@planner dinner next weekend");
+  await startPlan(mock, MAYA, "@coral dinner next weekend");
   for (let round = 1; round <= 3; round++) {
     await until(() => proposalsTo(chat, SAM).length === round, `round ${round}`);
     await post("/mock/api/send", { from: SAM, text: "no", dm: true });
@@ -247,7 +247,7 @@ test("mock fast-forward moves what \"tomorrow\" means", async (t) => {
   const { chat, post, close } = mock;
   t.after(close);
   await post("/mock/api/fast-forward", { hours: 24 }); // Thu Oct 29
-  await startPlan(mock, MAYA, "@planner drinks at 11pm tomorrow");
+  await startPlan(mock, MAYA, "@coral drinks at 11pm tomorrow");
   await until(() => proposedTimes(chat).length === 1, "a proposal");
   assert.deepEqual(proposedTimes(chat), ["Fri, Oct 30, 11:00 PM–1:00 AM"]);
 });
@@ -256,7 +256,7 @@ test("mock: the organizer can mark a member optional by name", async (t) => {
   const mock = await startMock();
   const { chat, repo, close } = mock;
   t.after(close);
-  await startPlan(mock, MAYA, "@planner dinner next weekend, Sam is optional");
+  await startPlan(mock, MAYA, "@coral dinner next weekend, Sam is optional");
   await until(() => proposedTimes(chat).length === 1, "a proposal");
   const sam = [...repo.users.values()].find((u) => u.address === SAM)!;
   assert.equal(repo.members.find((m) => m.userId === sam.id)!.role, "optional");
@@ -271,7 +271,7 @@ test("mock: members carry a preferences link and summary, and chat preferences s
   assert.equal(theo.preferences, null);
   assert.equal((await fetch(`${base}${theo.prefsUrl}`)).status, 200);
 
-  await post("/mock/api/send", { from: THEO, text: "@planner I don't do mornings" });
+  await post("/mock/api/send", { from: THEO, text: "@coral I don't do mornings" });
   await until(() => chat.messages.at(-1)?.text === "Saved for Theo: never mornings.", "confirmation");
   assert.equal((await state()).users.find((u: any) => u.phone === THEO).preferences, "never mornings");
 });
@@ -279,8 +279,8 @@ test("mock: members carry a preferences link and summary, and chat preferences s
 test("mock: reset chat keeps preferences and names; reset everything clears them", async (t) => {
   const { chat, repo, post, close } = await startMock();
   t.after(close);
-  await post("/mock/api/send", { from: THEO, text: "@planner I don't do mornings" });
-  await post("/mock/api/send", { from: SAM, text: "@planner call me Sammy" });
+  await post("/mock/api/send", { from: THEO, text: "@coral I don't do mornings" });
+  await post("/mock/api/send", { from: SAM, text: "@coral call me Sammy" });
   await until(() => repo.preferences.size === 1 && chat.messages.at(-1)?.text === "Nice to meet you, Sammy!", "saved");
 
   await post("/mock/api/reset");

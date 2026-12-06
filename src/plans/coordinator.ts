@@ -403,7 +403,7 @@ export class Coordinator {
   /** An @mention while a plan is open: a role change from the organizer, or a polite "busy". */
   private async handleOpenMention(plan: Plan, sender: User, text: string, parsed: RoleStatement[]): Promise<void> {
     let statements = parsed;
-    // A bare name ("@planner Sam Patel") answers "Which Sam do you mean?"
+    // A bare name ("@coral Sam Patel") answers "Which Sam do you mean?"
     if (statements.length === 0 && sender.id === plan.organizerId) {
       const answer = await this.answerAmbiguous(plan, text);
       if (answer) statements = [answer];
@@ -443,7 +443,7 @@ export class Coordinator {
     return null;
   }
 
-  /** "@planner I'm Sam": remember the name, and apply a role that was waiting on it. */
+  /** "@coral I'm Sam": remember the name, and apply a role that was waiting on it. */
   private async saveName(groupId: string, sender: User, name: string, open: Plan | null): Promise<void> {
     const user = await this.repo.upsertUserByAddress(sender.address, { name });
     const isMember = open !== null && (await this.repo.listMembers(open.id)).some((m) => m.userId === user.id);
@@ -462,7 +462,7 @@ export class Coordinator {
 
   // ─────────────────────────── preferences ───────────────────────────
 
-  /** "@planner I don't do mornings": merge into what they saved before and confirm in one line. */
+  /** "@coral I don't do mornings": merge into what they saved before and confirm in one line. */
   private async savePreferences(groupId: string, sender: User, update: PreferenceUpdate): Promise<void> {
     const merged = mergePreferences(await this.repo.getPreferences(sender.id), update);
     await this.repo.savePreferences(sender.id, merged);
@@ -870,7 +870,7 @@ function windowLabel(startIso: string, endIso: string, timezone: string): string
 
 /**
  * Organizer can mark people optional inline:
- * "@planner dinner next weekend optional: +15551234567, +15557654321"
+ * "@coral dinner next weekend optional: +15551234567, +15557654321"
  */
 export function extractOptional(text: string): { request: string; optionalPhones: Set<string> } {
   const match = /\boptional:?\s+(.+)$/i.exec(text);

@@ -1,5 +1,5 @@
 import express, { Router } from "express";
-import { hasGoogle } from "../config.ts";
+import { config, hasGoogle } from "../config.ts";
 import type { Repo } from "../db/repo.ts";
 import {
   describeBlock,
@@ -94,7 +94,7 @@ function profileFields(user: User, prefs: Preferences): string {
     </fieldset>
 
     <fieldset><legend>Times that never work <span class="muted">(optional)</span></legend>
-      <p class="muted">The planner won't propose these at all.</p>
+      <p class="muted">The ${config.botName} won't propose these at all.</p>
       <div class="chips">${TIMES.filter((t) => t !== "night")
         .map((t) => checkbox("never_times", t, `${t[0].toUpperCase()}${t.slice(1)}s`, never.times.has(t)))
         .join("")}</div>
@@ -145,7 +145,7 @@ export function createCalendarRouter(repo: Repo): Router {
     return userId ? await repo.getUser(userId) : null;
   };
 
-  /** Saves the name (same field as "@planner I'm Sam") and preferences from a submitted form. */
+  /** Saves the name (same field as "@coral I'm Sam") and preferences from a submitted form. */
   const saveProfile = async (user: User, body: Record<string, unknown>) => {
     const name = cleanName(body.name);
     if (name && name !== user.name) await repo.upsertUserByAddress(user.address, { name });
@@ -168,7 +168,7 @@ export function createCalendarRouter(repo: Repo): Router {
       page(
         "Connect your calendar",
         `<h1>Connect your calendar</h1>
-         <p>This lets the planner find times when you're free, so you get fewer back-and-forth questions.</p>
+         <p>This lets the ${config.botName} find times when you're free, so you get fewer back-and-forth questions.</p>
          <p class="muted">We only see <strong>when</strong> you're busy, never event titles, locations, or who you're meeting.
          You can disconnect any time from your Google account settings.</p>
          <form method="post" action="/connect">
@@ -209,8 +209,8 @@ export function createCalendarRouter(repo: Repo): Router {
         "Your preferences",
         `<h1>When works for you?</h1>
          ${req.query.saved ? `<p class="saved">Saved ✓</p>` : ""}
-         <p class="muted">The planner uses this when it picks times. You can also tell it in the group chat,
-         like "@planner I don't do mornings".</p>
+         <p class="muted">The ${config.botName} uses this when it picks times. You can also tell it in the group chat,
+         like "@${config.botName} I don't do mornings".</p>
          <form method="post" action="/preferences">
            <input type="hidden" name="t" value="${escapeHtml(token)}">
            ${profileFields(user, prefs)}

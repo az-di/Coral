@@ -165,7 +165,7 @@ test("a new network plans end to end with no changes outside its own provider", 
   const telegram = fakeTelegram({ reactions: true });
   const { repo, say, sayPrivately, close } = await startWith(telegram);
   try {
-    await say("1", "@planner dinner next weekend");
+    await say("1", "@coral dinner next weekend");
     const plan = [...repo.plans.values()][0];
     assert.equal(plan.groupId, "telegram:chat1");
     assert.equal(plan.status, "proposed");
@@ -190,7 +190,7 @@ test("copy only offers emoji votes on networks that support them", async () => {
     const telegram = fakeTelegram({ reactions });
     const { say, close } = await startWith(telegram);
     try {
-      await say("1", "@planner dinner next weekend");
+      await say("1", "@coral dinner next weekend");
       const intro = telegram.sent.find((m) => /Please answer by/.test(m.content))!.content;
       assert.equal(/👍/.test(intro), reactions, intro);
       if (!reactions) assert.match(intro, /Reply yes, no, or maybe/);
@@ -206,7 +206,7 @@ test("a failed calendar DM is reported to the group, without posting the persona
   const logged = console.error;
   console.error = () => {};
   try {
-    await say("1", "@planner dinner next weekend", { "telegram:1": "Maya", "telegram:2": "Sam" });
+    await say("1", "@coral dinner next weekend", { "telegram:1": "Maya", "telegram:2": "Sam" });
     const toGroup = telegram.sent.filter((m) => m.to === "chat1").map((m) => m.content);
     assert.ok(toGroup.some((c) => /couldn't DM Sam a calendar link/.test(c)), toGroup.join("\n"));
     assert.ok(!toGroup.some((c) => /https?:\/\//.test(c)), "no link in the group");
@@ -222,7 +222,7 @@ test("names from the network fill gaps but never replace a name someone gave", a
   const { repo, say, close } = await startWith(telegram);
   try {
     await repo.upsertUserByAddress("telegram:2", { name: "Sammy" });
-    await say("1", "@planner dinner next weekend", { "telegram:1": "Maya", "telegram:2": "Sam" });
+    await say("1", "@coral dinner next weekend", { "telegram:1": "Maya", "telegram:2": "Sam" });
     assert.equal((await repo.upsertUserByAddress("telegram:1")).name, "Maya");
     assert.equal((await repo.upsertUserByAddress("telegram:2")).name, "Sammy");
   } finally {

@@ -125,14 +125,14 @@ test("errors, refusals, and unusable answers fall back to the rules' reading", a
   }
 });
 
-test('round-trips for "@planner dinner next weekend": no parse call, only the two composed messages', async () => {
+test('round-trips for "@coral dinner next weekend": no parse call, only the two composed messages', async () => {
   const { brain, calls } = fakeClient();
   const repo = new MemoryRepo();
   const messenger = new ConsoleMessenger();
   const coordinator = new Coordinator({ repo, messenger, brain, now: () => now, timezone: TZ, calendarsEnabled: false, askDuration: false });
   await coordinator.handleInbound(
     parseInbound({
-      content: "@planner dinner next weekend",
+      content: "@coral dinner next weekend",
       from_number: "+15550000001",
       group_id: "g",
       participants: ["+15550000001", "+15550000002"],

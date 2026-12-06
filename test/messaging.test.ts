@@ -7,11 +7,11 @@ import { parseVotes } from "../src/messaging/votes.ts";
 const text = (t: string) => parseVotes({ text: t, reaction: null });
 
 test("mention detection", () => {
-  assert.ok(isMentioned("@planner dinner next weekend", "planner"));
-  assert.ok(isMentioned("hey @Planner, drinks friday?", "planner"));
-  assert.ok(!isMentioned("email planner@example.com", "planner"));
-  assert.ok(!isMentioned("@plannerbot hi", "planner"));
-  assert.equal(stripMention("@planner, dinner next weekend", "planner"), "dinner next weekend");
+  assert.ok(isMentioned("@coral dinner next weekend", "coral"));
+  assert.ok(isMentioned("hey @Coral, drinks friday?", "coral"));
+  assert.ok(!isMentioned("email coral@example.com", "coral"));
+  assert.ok(!isMentioned("@coralbot hi", "coral"));
+  assert.equal(stripMention("@coral, dinner next weekend", "coral"), "dinner next weekend");
 });
 
 test("plain yes/no/maybe", () => {

@@ -204,7 +204,7 @@ test("preferences form: prefilled from chat, saved on submit, and unusual blocks
 
   const user = await repo.upsertUserByAddress("+15550000008", { name: "Theo" });
   const all = [0, 1, 2, 3, 4, 5, 6];
-  // As if Theo had said "@planner I don't do mornings, no friday nights, I prefer evenings".
+  // As if Theo had said "@coral I don't do mornings, no friday nights, I prefer evenings".
   await repo.savePreferences(user.id, {
     preferredTimes: ["evening"],
     preferredDays: [],

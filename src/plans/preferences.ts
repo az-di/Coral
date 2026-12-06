@@ -3,7 +3,7 @@ import type { PreferenceUpdate, Preferences, TimeOfDay, WeeklyBlock } from "../t
 
 // Manual preferences: preferred times of day and days (scoring only) and
 // times that never work (a hard filter, like a busy block). Set in chat
-// ("@planner I don't do mornings") or on the connect page.
+// ("@coral I don't do mornings") or on the connect page.
 
 /** Local-hour buckets, by a slot's start time. Night runs to midnight; nothing is proposed after. */
 export const TIME_OF_DAY: Record<TimeOfDay, { from: number; to: number }> = {

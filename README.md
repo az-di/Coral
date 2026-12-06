@@ -16,7 +16,7 @@ give a different length.
 ## How a plan flows
 
 ```
-@planner dinner next weekend          (in the group)
+@coral dinner next weekend          (in the group)
         │
         ▼
  collecting ── group: "On it!"; DMs: "connect your calendar" links, wait ≤10 min
@@ -55,16 +55,16 @@ wait ends. A request that already says how long ("a 3 hour hike saturday")
 skips the question.
 
 Quorum defaults to everyone. The organizer can mark people optional or required
-by name, when starting the plan or any time after: `@planner dinner next weekend,
-Sam is optional`, `@planner Sam and Priya are required`, `@planner make Theo optional`.
+by name, when starting the plan or any time after: `@coral dinner next weekend,
+Sam is optional`, `@coral Sam and Priya are required`, `@coral make Theo optional`.
 Phone numbers still work (`optional: +15551234567`). An optional member's "no"
 lowers a slot's score but doesn't block it.
 
 iMessage doesn't give the bot contact names, so people tell it theirs (Discord
 display names are picked up automatically):
-`@planner I'm Sam`. If a name is unknown or matches more than one person, the bot
+`@coral I'm Sam`. If a name is unknown or matches more than one person, the bot
 asks once. An unknown name is applied as soon as that person introduces themselves,
-and the organizer answers "Which Sam?" with the full name (`@planner Sam Patel`).
+and the organizer answers "Which Sam?" with the full name (`@coral Sam Patel`).
 
 ## Stack
 
@@ -118,7 +118,7 @@ logs messages instead of sending them, parses requests with rules, and treats
 everyone as having no calendar connected. To simulate a group chat:
 
 ```bash
-curl -X POST localhost:3000/webhooks/sendblue -H 'content-type: application/json' -d '{"content":"@planner dinner next weekend","from_number":"+15550000001","to_number":"+15550000000","group_id":"g1","participants":["+15550000001","+15550000002"],"message_handle":"m1"}'
+curl -X POST localhost:3000/webhooks/sendblue -H 'content-type: application/json' -d '{"content":"@coral dinner next weekend","from_number":"+15550000001","to_number":"+15550000000","group_id":"g1","participants":["+15550000001","+15550000002"],"message_handle":"m1"}'
 ```
 
 Tests: `npm test`. Type check: `npm run typecheck`.
@@ -148,7 +148,7 @@ open http://localhost:3000/mock
   choose **Reply**) to reply to it. Votes count only in the private thread: a
   tapback on the bot's message, or a "yes" / "no" / "maybe" reply.
 - **Seeded calendars**: everyone has weekly free/busy (work hours, a class, a
-  Saturday commitment). For `@planner dinner next weekend` the bot offers
+  Saturday commitment). For `@coral dinner next weekend` the bot offers
   Saturday 6:00 PM, then Saturday 8:00 PM, then Sunday 7:00 PM, the dinner times
   everyone is free, one at a time. Turn all three down and no dinner-time slot is
   left, so the organizer picks from the closest options.
@@ -163,11 +163,11 @@ otherwise templates. The page follows the system light/dark setting.
 
 Suggested demo script:
 
-1. As Maya, send `@planner dinner next weekend` in the group. The bot says
+1. As Maya, send `@coral dinner next weekend` in the group. The bot says
    it's on it and asks Maya how long dinner should take, guessing about 2 hours.
    Reply `sounds good` as Maya, and everyone gets Sat 6:00 PM in their private
    thread. (Reply `3 hours` instead to see a different length.)
-2. Switch to Sam and open **Private with Planner**. Thumbs-down the time. An
+2. Switch to Sam and open **Private with Coral**. Thumbs-down the time. An
    essential "no" starts round 2 right away, and everyone privately gets
    Sat 8:00–10:00 PM. It never re-offers a time and never goes outside dinner
    hours.

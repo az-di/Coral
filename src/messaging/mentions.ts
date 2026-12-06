@@ -5,7 +5,7 @@ function mentionRegex(botName: string): RegExp {
   return new RegExp(`(^|\\s)@${escaped}\\b[,:]?`, "i");
 }
 
-/** True when the message addresses the bot, e.g. "@planner dinner next weekend". */
+/** True when the message addresses the bot, e.g. "@coral dinner next weekend". */
 export function isMentioned(text: string, botName = config.botName): boolean {
   return mentionRegex(botName).test(text);
 }

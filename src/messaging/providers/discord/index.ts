@@ -11,7 +11,7 @@ import type { InboundHandler, InboundMessage, Messenger, Provider, ProviderDefin
 // votes there (a reaction on the bot's DM, or a reply), so the DM intents matter.
 //
 // Developer Portal → Bot, enable these privileged intents:
-//   - Message Content (read "@planner dinner next weekend")
+//   - Message Content (read "@coral dinner next weekend")
 //   - Server Members  (list who is in the channel when a plan starts)
 
 export const CHANNEL_PREFIX = "discord:channel:";
@@ -30,7 +30,7 @@ export interface DiscordMessageLike {
   inGuild: boolean;
 }
 
-/** Rewrites Discord's `<@123>` bot mention to the `@planner` form the coordinator understands. */
+/** Rewrites Discord's `<@123>` bot mention to the `@coral` form the coordinator understands. */
 export function normalizeMention(text: string, botUserId: string, botName = config.botName): string {
   return text.replace(new RegExp(`<@!?${botUserId}>`, "g"), `@${botName}`).replace(/\s+/g, " ").trim();
 }

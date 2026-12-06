@@ -8,7 +8,7 @@ export function env(name: string, fallback = ""): string {
 export const config = {
   port: Number(env("PORT", "3000")),
   publicBaseUrl: env("PUBLIC_BASE_URL", "http://localhost:3000"),
-  botName: env("BOT_NAME", "planner").toLowerCase(),
+  botName: env("BOT_NAME", "coral").toLowerCase(),
   defaultTimezone: env("DEFAULT_TIMEZONE", "America/Los_Angeles"),
   schedulerIntervalMs: Number(env("SCHEDULER_INTERVAL_MS", "60000")),
 

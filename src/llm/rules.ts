@@ -94,7 +94,7 @@ export function parseRequestWithRules(
     }
   }
 
-  // A request needs some hint of intent; "@planner hi" shouldn't start a plan.
+  // A request needs some hint of intent; "@coral hi" shouldn't start a plan.
   const hasIntent = /\b(hang|hangout|meet|get together|plan|sometime|catch up)\b/.test(t);
   if (!activityKey && !hasTimeWords && !hasIntent) return null;
 

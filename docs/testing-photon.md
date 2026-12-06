@@ -45,7 +45,7 @@ MESSAGING_PROVIDERS=photon
 SPECTRUM_PROJECT_ID=your-project-id
 SPECTRUM_PROJECT_SECRET=your-project-secret
 PHOTON_INBOUND=stream
-BOT_NAME=planner
+BOT_NAME=coral
 DEFAULT_TIMEZONE=America/Los_Angeles
 SCHEDULER_INTERVAL_MS=15000
 ```
@@ -86,7 +86,7 @@ If nothing arrives:
 
 1. On your iPhone, create a new iMessage group with a registered friend and
    the line number.
-2. Send: `@planner lunch tomorrow`
+2. Send: `@coral lunch tomorrow`
 
 **Expected:** the bot replies in the group with "On it!… I'll message each of
 you privately with a time to vote on.", then asks you how long lunch should
@@ -139,7 +139,7 @@ voted get no reminders.
 
 ## 6. Running out of times (optional)
 
-Start a new plan in the same group: `@planner drinks friday`, and reply
+Start a new plan in the same group: `@coral drinks friday`, and reply
 `sounds good` to the length question. Then have
 someone reply `no` in their private chat to each time the bot offers.
 
@@ -155,7 +155,7 @@ The deadline is the sooner of 24 hours or halfway to the proposed time. To
 see reminders in minutes instead of hours, ask for something happening soon:
 
 ```
-@planner coffee today for 1 hour
+@coral coffee today for 1 hour
 ```
 
 Saying the length up front skips the length question.
@@ -184,7 +184,7 @@ Each one is independent. Add it to `.env` and restart:
 | `Could not connect to Photon` at startup | Wrong project ID or secret |
 | DM works, group is silent | Pro shared pool not delivering group messages (step 4) |
 | `Target not allowed for this project` | Recipient not registered under Users, or handle mismatch (use debug.photon.codes) |
-| Bot ignores `@planner …` | `BOT_NAME` doesn't match what you typed after `@` |
+| Bot ignores `@coral …` | `BOT_NAME` doesn't match what you typed after `@` |
 | Bot says "still working on …" | A plan is already open in that group; finish voting on it first |
 | Nothing is proposed after "On it!" | The bot is waiting for the organizer to answer the length question; reply `sounds good` or a length like `2 hours` in the group |
 | No private message with the time | That person isn't registered under Users; the group is told who couldn't be reached |

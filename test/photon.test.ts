@@ -13,7 +13,7 @@ const dm: SpaceInfo = { id: "any;-;+15550000001", isGroup: false, phone: "+15550
 test("text in a group maps to an inbound group message", () => {
   const msg = toInbound(
     group,
-    { id: "m1", direction: "inbound", sender: { id: "+15550000001" }, content: { type: "text", text: " @planner dinner " } },
+    { id: "m1", direction: "inbound", sender: { id: "+15550000001" }, content: { type: "text", text: " @coral dinner " } },
     ["+15550000001", "+15550000002"],
   );
   assert.deepEqual(msg, {
@@ -22,7 +22,7 @@ test("text in a group maps to an inbound group message", () => {
     botAddress: "imessage:+15550009999",
     groupId: "imessage:any;+;chat123",
     participants: ["imessage:+15550000001", "imessage:+15550000002"],
-    text: "@planner dinner",
+    text: "@coral dinner",
     replyToHandle: null,
     reaction: null,
     isOutbound: false,
@@ -110,7 +110,7 @@ test("testing guide voting walkthrough: a no moves on, and the second lunch time
     );
   const status = async () => (await repo.getPlan([...repo.plans.keys()][0]))!.status;
 
-  await say(ME, "@planner lunch tomorrow");
+  await say(ME, "@coral lunch tomorrow");
   const proposals = () => messenger.outbox.filter((o) => o.kind === "direct" && /Please answer by/.test(o.content));
   assert.equal(proposals().length, 2, "one time at a time, sent to each of us privately");
   const mine = () => proposals().filter((o) => o.to === `imessage:${ME}`);

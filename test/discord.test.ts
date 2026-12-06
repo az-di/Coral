@@ -6,10 +6,10 @@ import { parseVotes } from "../src/messaging/votes.ts";
 
 const BOT = "999";
 
-test("a bot mention becomes the @planner form", () => {
-  assert.equal(normalizeMention("<@999> dinner  next weekend", BOT, "planner"), "@planner dinner next weekend");
-  assert.equal(normalizeMention("<@!999> hi", BOT, "planner"), "@planner hi");
-  assert.ok(isMentioned(normalizeMention("<@999> dinner", BOT, "planner")));
+test("a bot mention becomes the @coral form", () => {
+  assert.equal(normalizeMention("<@999> dinner  next weekend", BOT, "coral"), "@coral dinner next weekend");
+  assert.equal(normalizeMention("<@!999> hi", BOT, "coral"), "@coral hi");
+  assert.ok(isMentioned(normalizeMention("<@999> dinner", BOT, "coral")));
 });
 
 test("a guild message maps to a namespaced group message", () => {
@@ -20,7 +20,7 @@ test("a guild message maps to a namespaced group message", () => {
   );
   assert.equal(msg.groupId, "discord:channel:c1");
   assert.equal(msg.from, "discord:user:u1");
-  assert.equal(msg.text, "@planner dinner");
+  assert.equal(msg.text, "@coral dinner");
 });
 
 test("the member list is fetched for a mention anywhere in a group message", () => {
@@ -51,7 +51,7 @@ test("each inbound event gets a one-line log saying where it came from", () => {
     { id: "m", channelId: "c1", content: `<@${BOT}> dinner next weekend`, author: { id: "u1" }, channelName: "general", inGuild: true },
     BOT,
   );
-  assert.equal(describeInbound(text, "maya"), `[discord] in #general maya: "@planner dinner next weekend"`);
+  assert.equal(describeInbound(text, "maya"), `[discord] in #general maya: "@coral dinner next weekend"`);
 });
 
 test("long replies are split under the 2000 char cap", () => {
