@@ -109,11 +109,9 @@ async function until(check: () => boolean | Promise<boolean>, what: string) {
   assert.fail(`timed out waiting for ${what}`);
 }
 
-/** Starts a plan in the group, then answers the bot's "how long should it take?" with "sounds good". */
+/** Starts a plan in the group. Activities have a default length, so nobody is asked how long it takes. */
 async function startPlan(mock: Awaited<ReturnType<typeof startMock>>, from: string, text: string) {
   await mock.post("/mock/api/send", { from, text });
-  await until(() => mock.chat.messages.some((m) => m.from === MOCK_BOT && /how long should/.test(m.text)), "the length question");
-  await mock.post("/mock/api/send", { from, text: "sounds good" });
 }
 
 test("mock chat runs a full plan through the real webhook path", async (t) => {
@@ -125,13 +123,9 @@ test("mock chat runs a full plan through the real webhook path", async (t) => {
   assert.match(await page.text(), /<title>Mock Group Chat<\/title>/);
 
   assert.equal((await post("/mock/api/send", { from: MAYA, text: "@coral dinner next weekend" })).status, 200);
-  // The request didn't say how long, so Maya is asked to confirm a guess before any time goes out.
-  await until(() => chat.messages.some((m) => /^Maya, how long should dinner take\? I'm guessing about 2 hours\./.test(m.text)), "the length question");
+  // Dinner has a default length (2 hours), so nobody is asked: the times go straight out.
   const state = async () => (await (await fetch(`${base}/mock/api/state`)).json()) as any;
-  assert.deepEqual([(await state()).plan.status, (await state()).plan.durationConfirmed], ["collecting", false]);
-  assert.equal(chat.directs.length, 0);
-  await post("/mock/api/send", { from: MAYA, text: "sounds good" });
-  await until(() => chat.messages.some((m) => m.text === "Great, 2 hours for dinner it is."), "the confirmation");
+  assert.ok(chat.messages.every((m) => !/how long should/.test(m.text)), "no length question");
   await until(() => MOCK_USERS.every((u) => proposalsTo(chat, u.phone).length === 1), "the first time, sent to everyone");
   // Priya is busy Saturday until 6, so the seeded calendars pick this first.
   assert.deepEqual(proposedTimes(chat), ["Sat, Nov 7, 6:00–8:00 PM"]);

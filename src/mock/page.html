@@ -1113,7 +1113,8 @@
       for (const u of S.users) {
         const v = o.votes.find((x) => x.name === u.name);
         const optional = p.optionalPhones.includes(u.phone) ? " · optional" : "";
-        votes.append(el("span", "vote" + (v ? "" : " pending"), `${v ? VOTE_EMOJI[v.vote] : "…"} ${u.name}${optional}`));
+        const who = v ? `${VOTE_EMOJI[v.vote]} ${u.name}` : `${u.name} · no answer yet`;
+        votes.append(el("span", "vote" + (v ? "" : " pending"), `${who}${optional}`));
       }
       opt.append(votes);
       box.append(opt);

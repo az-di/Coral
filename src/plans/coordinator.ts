@@ -90,7 +90,8 @@ export class Coordinator {
     this.calendarsEnabled = deps.calendarsEnabled ?? hasGoogle();
     this.loadAvailability = deps.loadAvailability ?? loadAvailability;
     this.capabilitiesOf = (groupId) => deps.capabilities?.(groupId) ?? DEFAULT_CAPABILITIES;
-    this.askDuration = deps.askDuration ?? true;
+    // Activities have a default length, so the organizer isn't asked. "@coral make it 3 hours" changes it.
+    this.askDuration = deps.askDuration ?? false;
     this.followUpWaitMs = deps.followUpWaitMs ?? config.followUpWaitMinutes * 60_000;
   }
 
@@ -117,6 +118,14 @@ export class Coordinator {
         if (name) {
           await this.saveName(groupId, sender, name, open);
           return;
+        }
+        const change = DURATION_CHANGE.exec(text);
+        if (change && open && (await this.isMember(open, sender))) {
+          const set = parseDurationReply(text.slice(change[0].length), open.request.durationMinutes);
+          if (set?.kind === "set") {
+            await this.changeDuration(open, sender, set.minutes);
+            return;
+          }
         }
         if (NUDGE_COMMAND.test(text)) {
           if (open) await this.handleNudge(open, sender);
@@ -277,6 +286,7 @@ export class Coordinator {
       followUp: null,
       attendance: clampAttendance(attendance, addresses.size),
       lastNudgedAt: null,
+      durationChangedAt: null,
     });
 
     const unconnected: User[] = [];
@@ -398,6 +408,7 @@ export class Coordinator {
       activity: request.activity,
       label: formatDuration(minutes),
       changed: minutes !== old,
+      replaced: false,
     });
     if (await this.calendarsSettled(plan)) await this.proposeRound({ ...plan, request }, "confident");
   }
@@ -558,7 +569,11 @@ export class Coordinator {
    * Picks and DMs the next time. `accepted` is a suggested time the organizer said
    * yes to: the search tries that window first, then the plan's usual one.
    */
-  private async proposeRound(plan: Plan, reason: "confident" | "after_no", accepted: TimeWindow | null = null): Promise<void> {
+  private async proposeRound(
+    plan: Plan,
+    reason: "confident" | "after_no" | "length_changed",
+    accepted: TimeWindow | null = null,
+  ): Promise<void> {
     const now = this.now();
     const members = await this.repo.listMembers(plan.id);
     const roles = new Map(members.map((m) => [m.userId, m.role]));
@@ -639,7 +654,7 @@ export class Coordinator {
     slot: CandidateSlot,
     members: PlanMember[],
     deadline: Date,
-    reason: "confident" | "after_no",
+    reason: "confident" | "after_no" | "length_changed",
   ): Promise<void> {
     const organizer = await this.repo.getUser(plan.organizerId);
     const unreachable: string[] = [];
@@ -1005,6 +1020,11 @@ export class Coordinator {
     if (plan.status === "proposed") await this.advance({ ...plan, attendance: set }, false);
   }
 
+  /** Whether this person is in the plan (so may change its length). */
+  private async isMember(plan: Plan, user: User): Promise<boolean> {
+    return (await this.repo.listMembers(plan.id)).some((m) => m.userId === user.id);
+  }
+
   /**
    * "stop" in a DM: no more reminders for this plan. The person still counts and
    * hears the outcome. The organizer hears about it, unless they're the one who muted.
@@ -1125,6 +1145,46 @@ export class Coordinator {
     }
   }
 
+  /**
+   * "@coral make it 3 hours": anyone in the plan can change the length. The group
+   * hears it. A time already out is replaced, with a note to vote again. Changes by
+   * anyone but the organizer wait out a short cooldown.
+   */
+  private async changeDuration(plan: Plan, sender: User, minutes: number): Promise<void> {
+    const now = this.now();
+    const isOrganizer = sender.id === plan.organizerId;
+    const last = plan.durationChangedAt ? Date.parse(plan.durationChangedAt) : null;
+    if (!isOrganizer && last !== null && now.getTime() - last < DURATION_COOLDOWN_MS) {
+      await this.say(plan.groupId, { kind: "duration_cooldown" });
+      return;
+    }
+    const old = plan.request.durationMinutes;
+    const changed = minutes !== old;
+    const request: ParsedRequest = { ...plan.request, durationMinutes: minutes, durationConfirmed: true };
+    const replaced = changed && plan.status === "proposed";
+    await this.repo.updatePlan(plan.id, { request, durationChangedAt: now.toISOString() });
+    if (isOrganizer) {
+      await this.say(plan.groupId, { kind: "duration_set", activity: plan.request.activity, label: formatDuration(minutes), changed, replaced });
+    } else {
+      const organizer = await this.repo.getUser(plan.organizerId);
+      await this.say(plan.groupId, {
+        kind: "duration_changed_by",
+        name: displayName(sender),
+        organizerName: organizer ? displayName(organizer) : "the organizer",
+        activity: plan.request.activity,
+        label: formatDuration(minutes),
+        previousLabel: formatDuration(old),
+        replaced,
+      });
+    }
+    if (replaced) {
+      // The new length needs a new time. Old votes are no longer counted: they were for a time
+      // that's been replaced, and replies to it get "that time has been replaced".
+      const fresh = await this.repo.getPlan(plan.id);
+      if (fresh) await this.endFollowUp(fresh, null, "length_changed");
+    }
+  }
+
   /** Saves a member's "can't make" windows for the plan. Only members' constraints count. */
   private async saveConstraints(planId: string, user: User, windows: { start: string; end: string }[]): Promise<void> {
     const plan = await this.repo.getPlan(planId);
@@ -1134,14 +1194,14 @@ export class Coordinator {
   }
 
   /** Leaves the follow-up step and proposes the next round, with the accepted window if there is one. */
-  private async endFollowUp(plan: Plan, accepted: TimeWindow | null): Promise<void> {
+  private async endFollowUp(plan: Plan, accepted: TimeWindow | null, reason: "after_no" | "length_changed" = "after_no"): Promise<void> {
     const next = await this.repo.updatePlan(plan.id, {
       round: plan.round + 1,
       status: "proposed",
       deadline: null,
       followUp: null,
     });
-    await this.proposeRound(next, "after_no", accepted);
+    await this.proposeRound(next, reason, accepted);
   }
 
   /** "on Thu, Dec 10, 5 PM–9 PM": a suggested window in the plan's timezone. */
@@ -1272,6 +1332,12 @@ export class Coordinator {
     }
   }
 }
+
+/** Changes to the length by anyone but the organizer wait this long after the last one. */
+const DURATION_COOLDOWN_MS = 10 * 60_000;
+
+/** "make it 3 hours", "change it to 90 minutes": a length change. */
+const DURATION_CHANGE = /^(?:make it|change (?:it )?to|let'?s make it|let'?s do|switch (?:it )?to|go with)\s+/i;
 
 /** "@coral nudge" (or "remind"): the organizer asks the room to answer. */
 const NUDGE_COMMAND = /^(?:nudge|remind)\b(?: (?:everyone|people|them|the group))?[\s.!]*$/i;

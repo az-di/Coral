@@ -30,8 +30,17 @@ export function renderTemplate(m: BotMessage): string {
     }
     case "duration_check":
       return `${m.organizerName}, how long should ${m.activity} take? I'm guessing about ${m.guessLabel}. Reply ${m.reactions === false ? "" : "👍 or "}"sounds good" to keep that, or with a different length like "3 hours", and I'll find times.`;
-    case "duration_set":
-      return m.changed ? `Got it, I'll plan ${m.label} for ${m.activity}.` : `Great, ${m.label} for ${m.activity} it is.`;
+    case "duration_set": {
+      const confirm = m.changed ? `Got it, I'll plan ${m.label} for ${m.activity}.` : `Great, ${m.label} for ${m.activity} it is.`;
+      return m.replaced ? `${confirm} Here's a new time, so please vote again.` : confirm;
+    }
+    case "duration_changed_by": {
+      const back = `${m.organizerName}, reply "@${config.botName} make it ${m.previousLabel}" to change it back.`;
+      const line = `${m.name} changed ${m.activity} to ${m.label}. ${back}`;
+      return m.replaced ? `${line} Here's a new time, so please vote again.` : line;
+    }
+    case "duration_cooldown":
+      return "The length was just changed, give it a few minutes.";
     case "duration_unclear":
       return `How long should ${m.activity} take? Reply with a length like "90 minutes" or "3 hours", or "sounds good" for about ${m.guessLabel}.`;
     case "connect_calendar":
@@ -41,7 +50,9 @@ export function renderTemplate(m: BotMessage): string {
     case "proposal": {
       const what = m.groupName ? `${m.activity} in ${m.groupName}` : m.activity;
       const intro =
-        m.reason === "after_no"
+        m.reason === "length_changed"
+          ? "Here's a new time, so please vote again."
+          : m.reason === "after_no"
           ? `That time didn't work for everyone, so how about this for ${what} instead?`
           : m.organizerName
             ? `Hi${m.name ? ` ${m.name}` : ""}! ${m.organizerName} is planning ${what}. Can you make it?`

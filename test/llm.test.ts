@@ -89,9 +89,9 @@ test("an explicit time replaces the activity's usual hours", () => {
   assert.deepEqual(hours("dinner saturday"), [17, 22]);
   assert.deepEqual(hours("dinner at 4pm saturday"), [16, 18]);
   assert.deepEqual(hours("dinner at 8 saturday"), [20, 22], "no am/pm: whichever fits dinner");
-  assert.deepEqual(hours("breakfast at 8 tomorrow"), [8, 9]);
+  assert.deepEqual(hours("breakfast at 8 tomorrow"), [8, 9.5], "breakfast is 90 minutes");
   assert.deepEqual(hours("coffee around 3:15 friday"), [15, 16], "snapped to the half-hour grid");
-  assert.deepEqual(hours("hangout at 3 saturday"), [15, 16.5]);
+  assert.deepEqual(hours("hangout at 3 saturday"), [15, 17], "hangout is 2 hours");
   assert.deepEqual(hours("brunch in the afternoon sunday"), [12, 17]);
   assert.deepEqual(hours("dinner for 4 saturday"), [17, 22], "a party size isn't a time");
   assert.deepEqual(hours("game night next weekend"), [17, 23]);

@@ -970,3 +970,82 @@ test("attendance: a mode change keeps people who were named required, and change
   assert.equal(await roleOf(BOB), "essential");
   assert.equal(await roleOf(CARA), "essential", "back to everyone: Cara is required again");
 });
+
+// ─── default lengths, and the organizer's override ───
+
+test("durations: an activity's default length is used, and nobody is asked how long", async () => {
+  const cases: [string, number][] = [["@coral dinner next weekend", 120], ["@coral lunch tomorrow", 90], ["@coral breakfast tomorrow", 90], ["@coral coffee tomorrow", 60], ["@coral drinks tomorrow", 120], ["@coral movie tomorrow", 150], ["@coral game night tomorrow", 180], ["@coral let's get together tomorrow", 120]];
+  for (const [text, minutes] of cases) {
+    const { repo, messenger, send, plan } = setup();
+    await send(ALICE, text);
+    assert.equal((await plan()).request.durationMinutes, minutes, text);
+    assert.ok(!messenger.outbox.some((o) => /how long should/.test(o.content)), `no length question for ${text}`);
+  }
+});
+
+test("durations: the organizer can change the length mid-plan, and the group hears it", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await send(ALICE, "@coral make it 3 hours");
+  assert.equal((await plan()).request.durationMinutes, 180);
+  assert.ok(messenger.outbox.some((o) => o.kind === "group" && /^Got it, I'll plan 3 hours for dinner\./.test(o.content)));
+  assert.equal((await plan()).round, 2, "the time already out is replaced by one at the new length");
+  assert.equal(repo.slots.find((s) => s.round === 2)!.end, new Date(Date.parse(repo.slots.find((s) => s.round === 2)!.start) + 3 * 3_600_000).toISOString());
+});
+
+test("durations: a member other than the organizer can change the length, and the group hears who", async () => {
+  const { repo, messenger, send, plan } = setup();
+  await repo.upsertUserByAddress(BOB, { name: "Bob" });
+  await send(ALICE, "@coral dinner next weekend");
+  await send(BOB, "@coral make it 3 hours");
+  assert.equal((await plan()).durationChangedAt === null, false);
+  assert.equal((await plan()).request.durationMinutes, 180);
+  assert.ok(
+    messenger.outbox.some((o) => o.kind === "group" && o.content.startsWith('Bob changed dinner to 3 hours. …0001, reply "@coral make it 2 hours" to change it back.')),
+    "announced in the group, with the way back",
+  );
+});
+
+test("durations: the organizer's change is confirmed, and a replaced time says to vote again", async () => {
+  const { repo, messenger, send, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await send(ALICE, "@coral make it 3 hours");
+  assert.ok(messenger.outbox.some((o) => o.kind === "group" && o.content === "Got it, I'll plan 3 hours for dinner. Here's a new time, so please vote again."));
+  const p = await plan();
+  assert.equal(p.round, 2);
+  const newTime = messenger.outbox.filter((o) => o.kind === "direct" && o.to === CARA && /Here's a new time, so please vote again./.test(o.content));
+  assert.equal(newTime.length, 1, "everyone gets the new time with the note");
+});
+
+test("durations: votes on the replaced time no longer count", async () => {
+  const { repo, send, dm, plan, messenger } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(BOB, "yes"); // on round 1's time
+  await send(ALICE, "@coral make it 3 hours");
+  const p = await plan();
+  const round2 = new Set(repo.slots.filter((s) => s.round === 2).map((s) => s.id));
+  assert.equal(repo.responses.filter((r) => round2.has(r.slotId)).length, 0, "nothing carries over");
+  assert.equal(p.status, "proposed");
+  // A reply to the old time gets the stale-time message, not a vote.
+  const old = proposals(messenger).find((o) => o.to === CARA && o.content.includes("Sat, Nov"))!;
+  await dm(CARA, "yes", { reply_to: { message_handle: old.messageHandle } });
+  assert.equal(repo.responses.filter((r) => round2.has(r.slotId)).length, 0);
+});
+
+test("durations: a change by anyone but the organizer waits out a 10-minute cooldown; the organizer is exempt", async () => {
+  const { repo, messenger, send, plan, advance, coordinator } = setup();
+  await repo.upsertUserByAddress(BOB, { name: "Bob" });
+  await send(ALICE, "@coral dinner next weekend");
+  await send(BOB, "@coral make it 3 hours");
+  await send(CARA, "@coral make it 1 hour");
+  assert.equal((await plan()).request.durationMinutes, 180, "Cara's change waited");
+  assert.ok(messenger.outbox.some((o) => o.kind === "group" && o.content === "The length was just changed, give it a few minutes."));
+
+  await send(ALICE, "@coral make it 2 hours");
+  assert.equal((await plan()).request.durationMinutes, 120, "the organizer isn't held up");
+
+  advance(11 * 60_000);
+  await coordinator.tick();
+  await send(CARA, "@coral make it 90 minutes");
+  assert.equal((await plan()).request.durationMinutes, 90, "after the cooldown, anyone can change it");
+});

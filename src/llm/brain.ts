@@ -18,7 +18,11 @@ export type BotMessage =
   /** To the organizer, in the group: the guessed length, to confirm or correct before any time is proposed. */
   | { kind: "duration_check"; organizerName: string; activity: string; guessLabel: string; reactions?: boolean }
   /** The organizer's answer was taken: `changed` when they gave a new length. */
-  | { kind: "duration_set"; activity: string; label: string; changed: boolean }
+  | { kind: "duration_set"; activity: string; label: string; changed: boolean; replaced: boolean }
+  /** Group: a member other than the organizer changed the length. */
+  | { kind: "duration_changed_by"; name: string; organizerName: string; activity: string; label: string; previousLabel: string; replaced: boolean }
+  /** Group: the length was changed a few minutes ago. */
+  | { kind: "duration_cooldown" }
   /** The organizer @mentioned the bot while it waits on the length, but said no length. */
   | { kind: "duration_unclear"; activity: string; guessLabel: string }
   | { kind: "connect_calendar"; name: string | null; url: string; activity: string }
@@ -39,7 +43,7 @@ export type BotMessage =
       /** False on networks where emoji reactions don't reach the bot. */
       reactions?: boolean;
       /** "after_no": the last time didn't work for everyone. */
-      reason: "confident" | "after_no";
+      reason: "confident" | "after_no" | "length_changed";
     }
   | { kind: "reminder"; name: string | null; activity: string; slotLabel: string; deadlineLabel: string; reactions?: boolean }
   | { kind: "locked"; activity: string; slotLabel: string; maybeNames: string[]; missingNames: string[] }

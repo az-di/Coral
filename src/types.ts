@@ -107,6 +107,8 @@ export interface Plan {
   attendance: Attendance;
   /** When the organizer last sent a manual nudge ("@coral nudge"). */
   lastNudgedAt: string | null;
+  /** When the length was last changed (by anyone). Changes by others wait out a short cooldown. */
+  durationChangedAt: string | null;
   /** Only while `asking`. */
   followUp: FollowUp | null;
   createdAt: string;

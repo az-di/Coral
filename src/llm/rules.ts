@@ -13,7 +13,7 @@ interface ActivityDefaults {
 }
 
 export const ACTIVITY_DEFAULTS: Record<string, ActivityDefaults> = {
-  breakfast: { durationMinutes: 60, preferredStartHour: 8, preferredEndHour: 11 },
+  breakfast: { durationMinutes: 90, preferredStartHour: 8, preferredEndHour: 11 },
   coffee: { durationMinutes: 60, preferredStartHour: 8, preferredEndHour: 17 },
   brunch: { durationMinutes: 90, preferredStartHour: 10, preferredEndHour: 14 },
   lunch: { durationMinutes: 90, preferredStartHour: 11, preferredEndHour: 14 },
@@ -74,7 +74,7 @@ export function parseRequestWithRules(
   const activityKey = ACTIVITY_ALIASES.find(([re]) => re.test(t))?.[1];
   const defaults = activityKey
     ? ACTIVITY_DEFAULTS[activityKey]
-    : { durationMinutes: 90, preferredStartHour: null, preferredEndHour: null };
+    : { durationMinutes: 120, preferredStartHour: null, preferredEndHour: null };
   const activity = activityKey === "game" ? "game night" : (activityKey ?? "hangout");
 
   const today = localParts(now, timezone).weekday;

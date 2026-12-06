@@ -59,6 +59,7 @@ const toPlan = (r: Row): Plan => ({
   followUp: r.follow_up ?? null,
   attendance: r.attendance ?? EVERYONE,
   lastNudgedAt: r.last_nudged_at ?? null,
+  durationChangedAt: r.duration_changed_at ?? null,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -81,6 +82,7 @@ const fromPlan = (p: Partial<Plan>): Row =>
     follow_up: p.followUp,
     attendance: p.attendance,
     last_nudged_at: p.lastNudgedAt,
+    duration_changed_at: p.durationChangedAt,
   });
 
 const toMember = (r: Row): PlanMember => ({
