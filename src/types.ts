@@ -105,6 +105,8 @@ export interface Plan {
   /** Times people said they can't make, kept for every round. */
   constraints: Constraint[];
   attendance: Attendance;
+  /** When the organizer last sent a manual nudge ("@coral nudge"). */
+  lastNudgedAt: string | null;
   /** Only while `asking`. */
   followUp: FollowUp | null;
   createdAt: string;
@@ -127,6 +129,10 @@ export interface PlanMember {
   userId: string;
   role: MemberRole;
   remindersSent: number;
+  /** Asked not to get reminders for this plan ("stop"). Still counts, and still hears the outcome. */
+  muted: boolean;
+  /** Marked required or optional by name, or the organizer. Mode changes leave these alone. */
+  roleExplicit: boolean;
   lastRemindedAt: string | null;
   /** Set when the deadline passes without a reply; they are notified of the outcome and no longer block quorum. */
   timedOut: boolean;

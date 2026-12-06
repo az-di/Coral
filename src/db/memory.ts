@@ -109,6 +109,8 @@ export class MemoryRepo implements Repo {
       userId,
       role,
       remindersSent: 0,
+      muted: false,
+      roleExplicit: false,
       lastRemindedAt: null,
       timedOut: false,
     };

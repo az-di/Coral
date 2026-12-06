@@ -33,6 +33,7 @@ import {
   COLLECTING_GRACE_MS,
   computeDeadline,
   evaluateRound,
+  NUDGE_GAP_MS,
   reminderDue,
 } from "./rules.ts";
 
@@ -115,6 +116,11 @@ export class Coordinator {
         const name = parseNameIntro(text);
         if (name) {
           await this.saveName(groupId, sender, name, open);
+          return;
+        }
+        if (NUDGE_COMMAND.test(text)) {
+          if (open) await this.handleNudge(open, sender);
+          else await this.say(groupId, { kind: "nothing_scheduled" });
           return;
         }
         const { request: withoutPhones, optionalPhones } = extractOptional(text);
@@ -270,6 +276,7 @@ export class Coordinator {
       constraints: [],
       followUp: null,
       attendance: clampAttendance(attendance, addresses.size),
+      lastNudgedAt: null,
     });
 
     const unconnected: User[] = [];
@@ -278,12 +285,16 @@ export class Coordinator {
       // A name from the network fills a gap, but never replaces one the person told us.
       const networkName = msg.names?.[address];
       if (!user.name && networkName) user = await this.repo.upsertUserByAddress(address, { name: networkName });
-      const role: MemberRole = optionalPhones.has(localPart(address)) ? "optional" : "essential";
+      const headcountOnly = attendance.kind !== "everyone" && address !== msg.from;
+      const named = address === msg.from || optionalPhones.has(localPart(address));
+      const role: MemberRole = optionalPhones.has(localPart(address)) || headcountOnly ? "optional" : "essential";
       await this.repo.addMember(plan.id, user.id, role);
+      if (named) await this.repo.updateMember(plan.id, user.id, { roleExplicit: true });
       if (this.calendarsEnabled && !(await this.repo.getCalendarConnection(user.id))) unconnected.push(user);
     }
     const roles = await this.applyRoles(plan, statements, organizer);
-    const optional = (await this.repo.listMembers(plan.id)).filter((m) => m.role === "optional");
+    // Under min or whoever, the attendance line says who has to come; listing headcounts as "optional" would read as a warning.
+    const optional = plan.attendance.kind !== "everyone" ? [] : (await this.repo.listMembers(plan.id)).filter((m) => m.role === "optional");
     const optionalNames = (await Promise.all(optional.map((m) => this.repo.getUser(m.userId)))).flatMap((u) =>
       u ? [displayName(u)] : [],
     );
@@ -296,7 +307,12 @@ export class Coordinator {
       optionalNames,
     });
     if (plan.attendance.kind !== "everyone") {
-      await this.say(groupId, { kind: "attendance_set", activity: request.activity, attendance: plan.attendance });
+      await this.say(groupId, {
+        kind: "attendance_set",
+        activity: request.activity,
+        attendance: plan.attendance,
+        capped: cappedAt(attendance, addresses.size),
+      });
     }
     if (roles.question) await this.say(groupId, roles.question);
 
@@ -417,7 +433,7 @@ export class Coordinator {
         if (found.kind === "match") {
           // Someone added to the chat after the plan started isn't a member yet.
           if (isSelf(name)) await this.repo.addMember(plan.id, sender.id, role);
-          await this.repo.updateMember(plan.id, found.user.id, { role });
+          await this.repo.updateMember(plan.id, found.user.id, { role, roleExplicit: true });
           changes.push({ name: displayName(found.user), role });
           pending = pending.filter((p) => !p.candidates.includes(found.user.id) && !sameName(p.name, name));
           continue;
@@ -493,7 +509,7 @@ export class Coordinator {
       await this.say(groupId, { kind: "name_saved", name, role: null, activity: null });
       return;
     }
-    await this.repo.updateMember(open.id, user.id, { role: waiting.role });
+    await this.repo.updateMember(open.id, user.id, { role: waiting.role, roleExplicit: true });
     await this.repo.updatePlan(open.id, { pendingRoles: open.pendingRoles.filter((p) => p !== waiting) });
     await this.say(groupId, { kind: "name_saved", name, role: waiting.role, activity: open.request.activity });
     if (open.status === "proposed") await this.advance(open, false);
@@ -652,6 +668,10 @@ export class Coordinator {
   }
 
   private async handleVotes(plan: Plan, voter: User, msg: InboundMessage, slots: CandidateSlot[]): Promise<void> {
+    if (!msg.reaction && STOP_REQUEST.test(msg.text.trim())) {
+      await this.muteReminders(plan, voter);
+      return;
+    }
     const votes = parseVotes(msg);
     let member = (await this.repo.listMembers(plan.id)).find((m) => m.userId === voter.id);
     // Someone added to the chat after the plan started still gets a say, without blocking quorum.
@@ -664,6 +684,7 @@ export class Coordinator {
         recorded = { vote: vote.vote, slot };
       }
     }
+    if (!recorded && !msg.reaction && (await this.readDmAsVote(plan, voter, msg, slots))) return;
     if (!recorded) {
       // A reaction that isn't a vote (a laugh) needs no answer; unclear text does.
       if (!msg.reaction) {
@@ -963,14 +984,145 @@ export class Coordinator {
   private async applyAttendance(plan: Plan, sender: User, attendance: Attendance): Promise<void> {
     if (sender.id !== plan.organizerId) {
       const organizer = await this.repo.getUser(plan.organizerId);
-      await this.say(plan.groupId, { kind: "organizer_only", organizerName: organizer ? displayName(organizer) : "the organizer" });
+      await this.say(plan.groupId, { kind: "attendance_organizer_only", organizerName: organizer ? displayName(organizer) : "the organizer" });
       return;
     }
     const members = await this.repo.listMembers(plan.id);
     const set = clampAttendance(attendance, members.length);
+    // Everyone nobody named gets the mode's default: required under "everyone", a headcount otherwise.
+    for (const m of members) {
+      if (m.userId === plan.organizerId || m.roleExplicit) continue;
+      const role: MemberRole = set.kind === "everyone" ? "essential" : "optional";
+      if (m.role !== role) await this.repo.updateMember(plan.id, m.userId, { role });
+    }
     await this.repo.updatePlan(plan.id, { attendance: set });
-    await this.say(plan.groupId, { kind: "attendance_set", activity: plan.request.activity, attendance: set });
+    await this.say(plan.groupId, {
+      kind: "attendance_set",
+      activity: plan.request.activity,
+      attendance: set,
+      capped: cappedAt(attendance, members.length),
+    });
     if (plan.status === "proposed") await this.advance({ ...plan, attendance: set }, false);
+  }
+
+  /**
+   * "stop" in a DM: no more reminders for this plan. The person still counts and
+   * hears the outcome. The organizer hears about it, unless they're the one who muted.
+   */
+  private async muteReminders(plan: Plan, voter: User): Promise<void> {
+    const member = (await this.repo.listMembers(plan.id)).find((m) => m.userId === voter.id);
+    if (!member) {
+      await this.sayDirect(voter.address, { kind: "nothing_to_vote" });
+      return;
+    }
+    await this.repo.updateMember(plan.id, voter.id, { muted: true });
+    const organizer = await this.repo.getUser(plan.organizerId);
+    const isOrganizer = voter.id === plan.organizerId;
+    await this.sayDirect(voter.address, {
+      kind: "nudge_stop_ack",
+      organizerName: !isOrganizer && organizer ? displayName(organizer) : null,
+    });
+    if (!isOrganizer && organizer) {
+      await this.sayDirect(organizer.address, { kind: "nudge_muted_notice", name: displayName(voter) });
+    }
+  }
+
+  /**
+   * A DM that isn't a plain vote, with "stop" optionally in front ("stop, Friday works"):
+   * a time that works (overlapping this round's time) is a yes, and a "can't" that
+   * covers this round's time is a no that's kept for the plan. Returns false otherwise.
+   */
+  private async readDmAsVote(plan: Plan, voter: User, msg: InboundMessage, slots: CandidateSlot[]): Promise<boolean> {
+    const slot = slots[0];
+    if (!slot) return false;
+    const text = msg.text.replace(/^stop[,.!]?\s+/i, "").trim();
+    const meaning = await this.brain.interpret(text, { now: this.now(), timezone: this.timezone, window: planWindow(plan) });
+    const overlaps = (start: string, end: string) => Date.parse(start) < Date.parse(slot.end) && Date.parse(slot.start) < Date.parse(end);
+    if (meaning.kind === "request" && overlaps(meaning.request.windowStart, meaning.request.windowEnd) && /\b(works|good|fine|yes|sounds good|i'm in|im in|down)\b/i.test(text)) {
+      await this.repo.recordVote(plan.id, slot.id, voter.id, "yes");
+      await this.sayDirect(voter.address, { kind: "vote_noted", activity: plan.request.activity, slotLabel: this.slotLabel(slot, plan), vote: "yes" });
+      await this.advance(plan, false);
+      return true;
+    }
+    if (meaning.kind === "constraint" && meaning.windows.some((w) => overlaps(w.start, w.end))) {
+      await this.repo.recordVote(plan.id, slot.id, voter.id, "no");
+      await this.saveConstraints(plan.id, voter, meaning.windows);
+      await this.sayDirect(voter.address, { kind: "vote_noted", activity: plan.request.activity, slotLabel: this.slotLabel(slot, plan), vote: "no" });
+      await this.advance(plan, false, false);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * "@coral nudge" from the organizer: a DM to each person still to answer this round
+   * (not the ones who asked to stop). The group hears who was nudged; the organizer
+   * gets who's still out. At most once every NUDGE_GAP_MS.
+   */
+  private async handleNudge(plan: Plan, sender: User): Promise<void> {
+    if (sender.id !== plan.organizerId) {
+      const organizer = await this.repo.getUser(plan.organizerId);
+      await this.say(plan.groupId, {
+        kind: "nudge_organizer_only",
+        organizerName: organizer ? displayName(organizer) : "the organizer",
+        activity: plan.request.activity,
+      });
+      return;
+    }
+    if (plan.status !== "proposed" || !plan.deadline) {
+      await this.say(plan.groupId, { kind: "nudge_none" });
+      return;
+    }
+    const now = this.now();
+    if (plan.lastNudgedAt && now.getTime() - Date.parse(plan.lastNudgedAt) < NUDGE_GAP_MS) {
+      const next = new Date(Date.parse(plan.lastNudgedAt) + NUDGE_GAP_MS);
+      await this.say(plan.groupId, { kind: "nudge_wait", when: formatDeadline(next, plan.timezone) });
+      return;
+    }
+    const [slots, responses, members] = await Promise.all([
+      this.repo.listSlots(plan.id, plan.round),
+      this.repo.listResponses(plan.id),
+      this.repo.listMembers(plan.id),
+    ]);
+    const answered = (userId: string) => responses.some((r) => r.userId === userId && slots.some((s) => s.id === r.slotId));
+    const waiting = members.filter((m) => !m.timedOut && !answered(m.userId));
+    if (waiting.length === 0) {
+      await this.say(plan.groupId, { kind: "nudge_none" });
+      return;
+    }
+    const deadlineLabel = formatDeadline(new Date(plan.deadline), plan.timezone);
+    const nudgeable = waiting.filter((m) => !m.muted);
+    for (const m of nudgeable) {
+      const user = await this.repo.getUser(m.userId);
+      if (!user) continue;
+      const organizer = await this.repo.getUser(plan.organizerId);
+      const sent = await this.sayDirect(user.address, {
+        kind: "nudge",
+        name: user.name,
+        organizerName: organizer ? displayName(organizer) : null,
+        activity: plan.request.activity,
+        slotLabel: this.slotLabel(slots[0], plan),
+        deadlineLabel,
+        reactions: this.capabilitiesOf(plan.groupId).reactions,
+      });
+      if (sent?.messageHandle) await this.repo.linkProposalMessage(sent.messageHandle, plan.id, slots[0].id);
+    }
+    await this.repo.updatePlan(plan.id, { lastNudgedAt: now.toISOString() });
+
+    const people = async (list: PlanMember[]) =>
+      (await Promise.all(list.map((m) => this.repo.getUser(m.userId)))).flatMap((u) => (u ? [u] : []));
+    const nudgedNames = (await people(nudgeable)).map(displayName);
+    if (nudgedNames.length) await this.say(plan.groupId, { kind: "nudged", count: nudgedNames.length });
+    else await this.say(plan.groupId, { kind: "nudge_muted" });
+
+    const organizer = await this.repo.getUser(plan.organizerId);
+    if (organizer) {
+      const names = (await people(waiting)).map((u) => {
+        const muted = waiting.find((m) => m.userId === u.id)?.muted;
+        return displayName(u) + (muted ? " (asked not to be reminded)" : "");
+      });
+      await this.sayDirect(organizer.address, { kind: "nudge_status", activity: plan.request.activity, names, deadlineLabel });
+    }
   }
 
   /** Saves a member's "can't make" windows for the plan. Only members' constraints count. */
@@ -1062,9 +1214,10 @@ export class Coordinator {
 
     const roundStartedAt = new Date(plan.roundStartedAt ?? plan.updatedAt);
     for (const m of pending) {
-      if (reminderDue(m, roundStartedAt, deadline, now) === null) continue;
       const user = await this.repo.getUser(m.userId);
       if (!user) continue;
+      // Quiet hours are the person's own, so their timezone is used when they have one.
+      if (reminderDue(m, roundStartedAt, deadline, now, user.timezone ?? plan.timezone) === null) continue;
       // Restates the time, and is linked to it like the original, so reacting to it votes.
       const sent = await this.sayDirect(user.address, {
         kind: "reminder",
@@ -1120,6 +1273,11 @@ export class Coordinator {
   }
 }
 
+/** "@coral nudge" (or "remind"): the organizer asks the room to answer. */
+const NUDGE_COMMAND = /^(?:nudge|remind)\b(?: (?:everyone|people|them|the group))?[\s.!]*$/i;
+/** A DM that asks to stop reminders for a plan. */
+const STOP_REQUEST = /^(?:please )?(?:stop(?: (?:reminders|nudges|messages|texts|reminding me|nudging me|texting me|messaging me))?|no more (?:reminders|nudges|messages|texts)|don'?t (?:remind|nudge|text|message) me)[\s.!]*$/i;
+
 /** The plan's activity and, when known, its chat: "dinner in #friends". Tells plans apart in DMs. */
 const planLabel = (plan: Plan) => (plan.groupName ? `${plan.request.activity} in ${plan.groupName}` : plan.request.activity);
 
@@ -1146,6 +1304,11 @@ function essentialNos(slots: CandidateSlot[], responses: Response[], members: Pl
 }
 
 /** A count can't be more people than are in the plan, or at least one. */
+/** The count asked for, when the group is smaller than it: null otherwise. */
+function cappedAt(a: Attendance, people: number): number | null {
+  return a.kind === "min" && a.count > people ? people : null;
+}
+
 function clampAttendance(a: Attendance, people: number): Attendance {
   return a.kind === "min" ? { kind: "min", count: Math.max(1, Math.min(a.count, people)) } : a;
 }

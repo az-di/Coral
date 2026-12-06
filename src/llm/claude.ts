@@ -258,6 +258,8 @@ export class ClaudeBrain implements Brain {
       message.kind === "duration_unclear" ||
       message.kind === "preferences_saved" ||
       message.kind === "attendance_set" ||
+      message.kind.startsWith("nudge") ||
+      message.kind === "attendance_organizer_only" ||
       message.kind.startsWith("follow_up_")
     ) {
       return draft;

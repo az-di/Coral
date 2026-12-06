@@ -33,7 +33,7 @@ test("a message that is only an attendance change is read as one", () => {
 
 const slot: CandidateSlot = { id: "s1", planId: "p", round: 1, optionNumber: 1, start: "2026-11-07T02:00:00Z", end: "2026-11-07T04:00:00Z", score: 1 };
 const member = (userId: string, role: "essential" | "optional", timedOut = false): PlanMember => ({
-  planId: "p", userId, role, remindersSent: 0, lastRemindedAt: null, timedOut,
+  planId: "p", userId, role, remindersSent: 0, lastRemindedAt: null, timedOut, muted: false, roleExplicit: false,
 });
 const vote = (userId: string, v: Vote): Response => ({ id: `${userId}-${v}`, planId: "p", slotId: "s1", userId, vote: v, createdAt: "" });
 const run = (members: PlanMember[], votes: [string, Vote][], attendance: Attendance, deadlinePassed = false) =>
@@ -75,20 +75,52 @@ test("min N at the deadline: the time needs N yes or maybe", () => {
   assert.equal(run(members, [["a", "yes"]], { kind: "min", count: 2 }, true), "next_round");
 });
 
-test("whoever: an optional person who said no is out, so the rest locking is enough", () => {
+test("whoever: the required yes alone doesn't lock; the people still in must answer (Bob is out, so he doesn't count)", () => {
   const members = [member("a", "essential"), member("b", "optional", true), member("c", "optional")];
-  // Bob is out, so he doesn't hold the time. Cara is still in, so the time waits for her.
-  assert.equal(run(members, [["a", "yes"]], { kind: "whoever" }), "wait");
-  assert.equal(run(members, [["a", "yes"], ["c", "yes"]], { kind: "whoever" }), "lock");
+  assert.equal(run(members, [["a", "yes"]], { kind: "whoever" }), "wait", "Cara is still in and hasn't answered");
+  assert.equal(run(members, [["a", "yes"], ["c", "yes"]], { kind: "whoever" }), "lock", "everyone in has said yes");
 });
 
-test("whoever: waits for the people still in", () => {
+test("whoever: at the deadline, the required yes alone is enough to lock the most-voted time", () => {
+  const members = [member("a", "essential"), member("b", "optional"), member("c", "optional")];
+  assert.equal(run(members, [["a", "yes"]], { kind: "whoever" }, true), "lock");
+});
+
+test("whoever: waits for everyone still in, not just the required; the deadline decides otherwise", () => {
   const members = [member("a", "essential"), member("b", "essential"), member("c", "optional")];
-  assert.equal(run(members, [["a", "yes"], ["b", "yes"]], { kind: "whoever" }), "wait", "Cara hasn't answered and isn't out");
-  assert.equal(run(members, [["a", "yes"], ["b", "yes"], ["c", "yes"]], { kind: "whoever" }), "lock");
+  assert.equal(run(members, [["a", "yes"], ["b", "yes"]], { kind: "whoever" }), "wait");
+  assert.equal(run(members, [["a", "yes"], ["b", "yes"]], { kind: "whoever" }, true), "lock");
 });
 
 test("whoever: a required person's no still blocks the time", () => {
   const members = [member("a", "essential"), member("b", "essential")];
   assert.equal(run(members, [["b", "no"]], { kind: "whoever" }), "next_round");
+});
+
+// ─── a group of six, "need at least 4": only the organizer is required ───
+
+const sixPeople = () => [member("o", "essential"), ...["p1", "p2", "p3", "p4", "p5"].map((u) => member(u, "optional"))];
+const need4: Attendance = { kind: "min", count: 4 };
+
+test("group of 6, need at least 4: any 4 yeses lock the time, whoever they are (the organizer among them)", () => {
+  assert.equal(run(sixPeople(), [["o", "yes"], ["p1", "yes"], ["p2", "yes"], ["p3", "yes"]], need4), "lock");
+  assert.equal(run(sixPeople(), [["o", "yes"], ["p4", "yes"], ["p5", "yes"], ["p1", "maybe"]], need4), "lock", "maybe counts");
+  assert.equal(run(sixPeople(), [["p1", "yes"], ["p2", "yes"], ["p3", "yes"], ["p4", "yes"]], need4), "wait", "the organizer hasn't said yes");
+});
+
+test("group of 6, need at least 4: two optional no's don't kill the time", () => {
+  assert.equal(run(sixPeople(), [["p1", "no"], ["p2", "no"], ["o", "yes"], ["p3", "yes"]], need4), "wait", "4 could still make it");
+  assert.equal(run(sixPeople(), [["p1", "no"], ["p2", "no"], ["o", "yes"], ["p3", "yes"], ["p4", "yes"], ["p5", "yes"]], need4), "lock");
+});
+
+test("group of 6, need at least 4: a third no leaves only 3 who could make it, so the time is blocked", () => {
+  assert.equal(
+    run(sixPeople(), [["p1", "no"], ["p2", "no"], ["p3", "no"], ["o", "yes"]], need4),
+    "next_round",
+    "3 left can't reach 4: the follow-up is triggered",
+  );
+});
+
+test("group of 6, need at least 4: a required person's no kills the time even with 4 yeses", () => {
+  assert.equal(run(sixPeople(), [["o", "no"], ["p1", "yes"], ["p2", "yes"], ["p3", "yes"], ["p4", "yes"]], need4), "next_round");
 });

@@ -72,6 +72,15 @@ export const MOCK_USERS: MockUser[] = [
       { days: [0], from: 13, to: 16 },
     ],
   },
+  {
+    phone: "+15550000006",
+    name: "Alex",
+    busy: [
+      { days: [1, 3, 5], from: 11, to: 15 },
+      { days: [2, 4], from: 17.5, to: 19.5 },
+      { days: [6], from: 9, to: 11 },
+    ],
+  },
 ];
 
 /** Expands weekly patterns into concrete busy blocks overlapping [windowStart, windowEnd). */

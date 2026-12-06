@@ -11,10 +11,14 @@ import { EVERYONE, type Attendance, type CandidateSlot, type PlanMember, type Re
 //                       └──────────────▶ locked ◀───────────────────────────┘
 //   (no viable slots at all ──▶ failed)
 
-export const MAX_REMINDERS = 2;
-/** Reminders go out at these fractions of the way from round start to deadline. */
-export const REMINDER_AT = [0.5, 0.85];
-/** How long to wait for calendar connections before proposing anyway. */
+export const MAX_REMINDERS = 3;
+/** Nudges go out this long before the response deadline: a day, 3 hours, 30 minutes. */
+export const NUDGE_BEFORE_MS = [24 * 60 * 60_000, 3 * 60 * 60_000, 30 * 60_000];
+/** Nobody is messaged between these local hours (22:00 to 08:00). */
+export const QUIET_FROM_HOUR = 22;
+export const QUIET_TO_HOUR = 8;
+/** A manual "nudge" from the organizer, at most this often. */
+export const NUDGE_GAP_MS = 2 * 60 * 60_000;
 export const COLLECTING_GRACE_MS = 10 * 60_000;
 export const MAYBE_WEIGHT = 0.5;
 
@@ -27,17 +31,65 @@ export function computeDeadline(now: Date, earliestSlotStart: Date, overrideHour
   return new Date(Math.min(now.getTime() + 24 * HOUR, halfway));
 }
 
-/** Index of the reminder due now (0 or 1), or null. */
+const localHourFormats = new Map<string, Intl.DateTimeFormat>();
+/** Whole local hour (0–23) of an instant in a timezone. */
+function localHourOf(t: number, timezone: string): number {
+  let fmt = localHourFormats.get(timezone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-US", { timeZone: timezone, hour: "numeric", hourCycle: "h23" });
+    localHourFormats.set(timezone, fmt);
+  }
+  return Number(fmt.formatToParts(new Date(t)).find((p) => p.type === "hour")?.value ?? 0) % 24;
+}
+
+/** True during quiet hours (22:00 to 08:00 local): no nudges then. */
+export function isQuiet(t: number, timezone: string): boolean {
+  const h = localHourOf(t, timezone);
+  return h >= QUIET_FROM_HOUR || h < QUIET_TO_HOUR;
+}
+
+/**
+ * When a nudge scheduled for `dueAt` can actually go out. In quiet hours it moves
+ * to the last allowed minute before they start, if that's after the round began.
+ * Otherwise it waits for the first allowed minute after them, if that's before the
+ * deadline. Null when neither works.
+ */
+export function quietAdjusted(dueAt: number, roundStart: number, deadline: number, timezone: string): number | null {
+  if (!isQuiet(dueAt, timezone)) return dueAt;
+  const MINUTE = 60_000;
+  let before = dueAt;
+  for (let i = 0; i < 24 * 60 && isQuiet(before, timezone); i++) before -= MINUTE;
+  if (before > roundStart) return before;
+  let after = dueAt;
+  for (let i = 0; i < 24 * 60 && isQuiet(after, timezone); i++) after += MINUTE;
+  return after < deadline ? after : null;
+}
+
+/**
+ * The nudges a round can fit: those at least an hour after it began, so a short
+ * round gets fewer rather than an instant repeat of its own proposal.
+ */
+export function nudgeOffsets(roundStartedAt: Date, deadline: Date): number[] {
+  return NUDGE_BEFORE_MS.filter((o) => deadline.getTime() - o > roundStartedAt.getTime() + 60 * 60_000);
+}
+
+/**
+ * Index of the nudge due now (0, 1 or 2), or null. Muted people get none. A nudge
+ * that would land in quiet hours goes out at the last allowed time before them.
+ */
 export function reminderDue(
-  member: Pick<PlanMember, "remindersSent">,
+  member: Pick<PlanMember, "remindersSent"> & Partial<Pick<PlanMember, "muted">>,
   roundStartedAt: Date,
   deadline: Date,
   now: Date,
+  timezone = "UTC",
 ): number | null {
-  if (member.remindersSent >= MAX_REMINDERS) return null;
-  const span = deadline.getTime() - roundStartedAt.getTime();
-  const dueAt = roundStartedAt.getTime() + span * REMINDER_AT[member.remindersSent];
-  return now.getTime() >= dueAt && now < deadline ? member.remindersSent : null;
+  if (member.muted) return null;
+  const offsets = nudgeOffsets(roundStartedAt, deadline);
+  const k = member.remindersSent;
+  if (k >= Math.min(MAX_REMINDERS, offsets.length)) return null;
+  const due = quietAdjusted(deadline.getTime() - offsets[k], roundStartedAt.getTime(), deadline.getTime(), timezone);
+  return due !== null && now.getTime() >= due && now < deadline ? k : null;
 }
 
 export interface SlotTally {
@@ -115,6 +167,9 @@ export function evaluateRound(input: {
 
   const active = members.filter((m) => !m.timedOut);
   const essential = active.filter((m) => m.role === "essential");
+  // Required people are the essential ones (the organizer, and anyone marked required). Under
+  // "everyone" that is all members; under "min" and "whoever" the rest are optional by default.
+  // Under "whoever" the early lock waits for everyone still in; the deadline lock is the most-voted time.
   const quorum = attendance.kind === "whoever" ? active : essential.length ? essential : active;
   const voteOf = (userId: string, slotId: string) =>
     responses.find((r) => r.userId === userId && r.slotId === slotId)?.vote;

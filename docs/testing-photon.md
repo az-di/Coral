@@ -161,7 +161,7 @@ see reminders in minutes instead of hours, ask for something happening soon:
 Saying the length up front skips the length question.
 
 Then have one person not vote. With `SCHEDULER_INTERVAL_MS=15000`, they get up
-to 2 private reminders as the deadline approaches. Reacting to or replying to a
+to 3 private reminders as the deadline approaches (none 10 PM to 8 AM local). Reacting to or replying to a
 reminder counts as a vote too. At the deadline the bot decides without them and
 tells them the outcome privately.
 

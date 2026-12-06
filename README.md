@@ -27,7 +27,7 @@ give a different length.
  proposed (round 1) ── one time, DMed to each member
         │  votes, in each person's DM with the bot: reactions on that message
         │    (thumbs up = yes / thumbs down = no / question mark = maybe) or replies ("yes", "no", "maybe")
-        │  reminders: ≤2 per person, by DM, at 50% / 85% to people who haven't voted
+        │  reminders: up to 3 per person, by DM, a day, 3 hours and 30 minutes before the deadline (none 10 PM–8 AM local), to people who haven't voted. "stop" mutes them. `@coral nudge` (organizer) DMs everyone still out, at most every 2 hours
         │  deadline: 24h or halfway to the time, whichever is sooner
         ├── yes/maybe from every essential member ▶ locked ✓ (posted to the group)
         ├── deadline, at least one yes/maybe ─────▶ locked
@@ -153,7 +153,7 @@ open http://localhost:3000/mock
   everyone is free, one at a time. Turn all three down and no dinner-time slot is
   left, so the organizer picks from the closest options.
 - **Fast-forward**: **+1 hour**, **+12 hours**, and **To deadline** move the
-  scheduler's clock in 15-minute steps, so reminders (50% / 85%), deadlines,
+  scheduler's clock in 15-minute steps, so reminders (a day, 3 hours and 30 minutes before the deadline), deadlines,
   and new rounds fire in order. Reminders land in each person's private thread.
 - **Reset** clears the group's plans, votes, messages, and the demo clock.
 

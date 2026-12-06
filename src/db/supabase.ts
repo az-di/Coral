@@ -58,6 +58,7 @@ const toPlan = (r: Row): Plan => ({
   constraints: r.constraints ?? [],
   followUp: r.follow_up ?? null,
   attendance: r.attendance ?? EVERYONE,
+  lastNudgedAt: r.last_nudged_at ?? null,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -79,6 +80,7 @@ const fromPlan = (p: Partial<Plan>): Row =>
     constraints: p.constraints,
     follow_up: p.followUp,
     attendance: p.attendance,
+    last_nudged_at: p.lastNudgedAt,
   });
 
 const toMember = (r: Row): PlanMember => ({
@@ -86,6 +88,8 @@ const toMember = (r: Row): PlanMember => ({
   userId: r.user_id,
   role: r.role,
   remindersSent: r.reminders_sent,
+  muted: r.muted ?? false,
+  roleExplicit: r.role_explicit ?? false,
   lastRemindedAt: r.last_reminded_at,
   timedOut: r.timed_out,
 });
@@ -247,6 +251,8 @@ export class SupabaseRepo implements Repo {
     const row = dropUndefined({
       role: patch.role,
       reminders_sent: patch.remindersSent,
+      muted: patch.muted,
+      role_explicit: patch.roleExplicit,
       last_reminded_at: patch.lastRemindedAt,
       timed_out: patch.timedOut,
     });

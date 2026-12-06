@@ -253,19 +253,27 @@ test("reminders (max 2), then the deadline decides without silent members", asyn
   await dm(BOB, "yes");
 
   const p = await plan();
-  const span = Date.parse(p.deadline!) - Date.parse(p.roundStartedAt!);
   const reminders = () => reminderDms(messenger);
-
-  advance(span * 0.5);
-  await coordinator.tick();
-  advance(span * 0.36);
-  await coordinator.tick();
-  await coordinator.tick();
-  assert.equal(reminders().length, 2);
+  // Round starts 10:00 PDT, deadline is 24h later. The day-before nudge doesn't fit, so: 3 hours
+  // before (7 AM, in quiet hours, so moved to 9:59 PM the night before), then 30 minutes before.
+  const H = 3_600_000;
+  let elapsed = 0;
+  const goTo = async (hours: number) => {
+    advance(hours * H - elapsed);
+    elapsed = hours * H;
+    await coordinator.tick();
+  };
+  await goTo(11.5);
+  assert.equal(reminders().length, 0);
+  await goTo(12.1);
+  assert.equal(reminders().length, 1, "the 3-hour nudge, moved out of quiet hours");
+  await goTo(23);
+  assert.equal(reminders().length, 1);
+  await goTo(23.6);
+  assert.equal(reminders().length, 2, "the 30-minute nudge");
   assert.ok(reminders().every((r) => r.to === CARA));
 
-  advance(span * 0.2);
-  await coordinator.tick();
+  await goTo(24.1);
   const done = await plan();
   assert.equal(done.status, "locked");
   assert.equal(repo.slots.find((s) => s.id === done.lockedSlotId)!.optionNumber, 1);
@@ -404,8 +412,7 @@ test("someone who voted isn't reminded; someone who didn't is", async () => {
   await dm(BOB, "maybe");
 
   const p = await plan();
-  const span = Date.parse(p.deadline!) - Date.parse(p.roundStartedAt!);
-  advance(span * 0.5);
+  advance(12.1 * 3_600_000); // 10:00 PDT + 12h6m: the 3-hour nudge, moved out of quiet hours
   await coordinator.tick();
   assert.deepEqual(reminderDms(messenger).map((r) => r.to), [CARA]);
 });
@@ -713,9 +720,11 @@ test("attendance: min N locks as soon as N people can make it, with the required
 test("attendance: min N still needs the required people", async () => {
   const { send, dm, plan } = setup();
   await send(ALICE, "@coral dinner next weekend, need at least 2");
-  await dm(ALICE, "yes");
   await dm(BOB, "yes");
-  assert.equal((await plan()).status, "proposed", "Cara is required and hasn't said yes");
+  await dm(CARA, "yes");
+  assert.equal((await plan()).status, "proposed", "the organizer is required and hasn't said yes");
+  await dm(ALICE, "yes");
+  assert.equal((await plan()).status, "locked");
 });
 
 test("attendance: min N, an optional no that keeps N reachable doesn't trigger a follow-up", async () => {
@@ -751,8 +760,9 @@ test("attendance: whoever, an optional no is out, with no follow-up and no new r
 });
 
 test("attendance: whoever, a required person's no still gets the follow-up", async () => {
-  const { messenger, send, dm, plan } = setup();
-  await send(ALICE, "@coral dinner next weekend, whoever's free");
+  const { repo, messenger, send, dm, plan } = setup();
+  await repo.upsertUserByAddress(BOB, { name: "Bob" });
+  await send(ALICE, "@coral dinner next weekend, whoever's free, Bob is required");
   await dm(BOB, "no");
   assert.equal((await plan()).status, "asking");
   assert.equal(followUpAsks(messenger).length, 1);
@@ -777,10 +787,186 @@ test("attendance: only the organizer can change it mid-plan, and the change is c
   await send(ALICE, "@coral dinner next weekend");
   await send(BOB, "@coral whoever's free");
   assert.deepEqual((await plan()).attendance, { kind: "everyone" });
-  assert.ok(messenger.outbox.some((o) => /can change who's required/.test(o.content)), "turned away, in the group");
+  assert.ok(messenger.outbox.some((o) => /^Only …0001 can change how many people need to come\./.test(o.content)), "turned away, in the group");
 
   await send(ALICE, "@coral whoever's free");
   assert.deepEqual((await plan()).attendance, { kind: "whoever" });
   assert.match(messenger.outbox.at(-1)!.content, /^Got it: whoever can make dinner\./);
   assert.equal(repo.plans.size, 1);
+});
+
+test("attendance: a count above the group size is capped, and the confirmation says so", async () => {
+  const { messenger, send, plan } = setup(); // three people: Alice, Bob, Cara
+  await send(ALICE, "@coral dinner next weekend, need at least 5");
+  assert.deepEqual((await plan()).attendance, { kind: "min", count: 3 });
+  assert.ok(messenger.outbox.some((o) => o.kind === "group" && /^There are only 3 people here, so I'll need all 3\./.test(o.content)));
+});
+
+// ─── nudges ───
+
+test("nudges: 'stop' in a DM mutes reminders for that plan; the person still counts and hears the outcome", async () => {
+  const { repo, messenger, send, dm, plan, advance, coordinator } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  const cara = await repo.upsertUserByAddress(CARA);
+  await dm(CARA, "stop");
+  assert.ok(messenger.outbox.some((o) => o.to === CARA && /^Got it, no more reminders for this plan\. I'll let …0001 know\./.test(o.content)));
+  assert.ok(messenger.outbox.some((o) => o.to === ALICE && /^…0003 turned off reminders for this plan\.$/.test(o.content)), "the organizer is told");
+  const p = await plan();
+  assert.equal(repo.members.find((m) => m.planId === p.id && m.userId === cara.id)!.muted, true);
+
+  advance(12.1 * 3_600_000); // when a reminder would have gone out
+  await coordinator.tick();
+  assert.equal(reminderDms(messenger).filter((r) => r.to === CARA).length, 0, "no reminders to Cara");
+  assert.equal((await plan()).status, "proposed", "she still counts toward the outcome");
+});
+
+test("nudges: @coral nudge DMs the people still to answer, tells the group who, and the organizer who's still out", async () => {
+  const { messenger, send, dm } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(ALICE, "yes");
+  await dm(BOB, "yes");
+  await send(ALICE, "@coral nudge");
+
+  const nudged = messenger.outbox.filter((o) => o.kind === "direct" && /hoping you can make dinner/.test(o.content));
+  assert.deepEqual(nudged.map((o) => o.to), [CARA], "only Cara is still to answer");
+  assert.ok(messenger.outbox.some((o) => o.kind === "group" && /^Reminded the person who hasn't answered yet\./.test(o.content)));
+  assert.ok(!messenger.outbox.some((o) => o.kind === "group" && /…0003/.test(o.content)), "the group isn't told who");
+  assert.ok(
+    messenger.outbox.some((o) => o.to === ALICE && /^Still waiting on …0003 for dinner\. Voting closes /.test(o.content)),
+    "the organizer gets who's still out",
+  );
+});
+
+test("nudges: only the organizer can nudge, and a second nudge waits two hours", async () => {
+  const ctx = setup();
+  const { messenger, send, dm, advance, coordinator } = ctx;
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(ALICE, "yes");
+  await send(BOB, "@coral nudge");
+  assert.ok(messenger.outbox.some((o) => o.kind === "group" && /^Only …0001 can nudge people for dinner\./.test(o.content)));
+
+  await send(ALICE, "@coral nudge");
+  await send(ALICE, "@coral nudge");
+  assert.ok(messenger.outbox.some((o) => o.kind === "group" && /^I nudged people recently\. I can nudge again /.test(o.content)));
+  advance(2 * 3_600_000 + 1000);
+  await coordinator.tick();
+  await send(ALICE, "@coral nudge");
+  assert.equal(messenger.outbox.filter((o) => o.kind === "group" && /^I nudged people recently/.test(o.content)).length, 1, "after two hours, it goes again");
+});
+
+test("nudges: someone who asked to stop isn't nudged; with only them left, the group is told", async () => {
+  const { messenger, send, dm } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(ALICE, "yes");
+  await dm(BOB, "yes");
+  await dm(CARA, "stop");
+  await send(ALICE, "@coral nudge");
+  assert.equal(messenger.outbox.filter((o) => o.kind === "direct" && /hoping you can make dinner/.test(o.content)).length, 0);
+  assert.ok(messenger.outbox.some((o) => o.kind === "group" && /^Everyone still out has asked not to be reminded/.test(o.content)));
+});
+
+test("nudges: with everyone's answer in the time locks, so a nudge has nothing to act on", async () => {
+  const { messenger, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(ALICE, "yes");
+  await dm(BOB, "yes");
+  await dm(CARA, "yes");
+  assert.equal((await plan()).status, "locked");
+  await send(ALICE, "@coral nudge");
+  assert.match(messenger.outbox.at(-1)!.content, /^There's nothing scheduled right now\./);
+  assert.equal(messenger.outbox.filter((o) => o.kind === "direct" && /hoping you can make/.test(o.content)).length, 0);
+});
+
+// ─── stop detection: only a whole stop message mutes ───
+
+test("stop: only a message that is just a stop request mutes (\"stop\", \"stop reminders\", \"no more reminders\")", async () => {
+  for (const text of ["stop", "stop reminders", "no more reminders"]) {
+    const { repo, send, dm, plan } = setup();
+    await repo.upsertUserByAddress(CARA, { name: "Cara" });
+    await send(ALICE, "@coral dinner next weekend");
+    await dm(CARA, text);
+    const cara = await repo.upsertUserByAddress(CARA);
+    const p = await plan();
+    assert.equal(repo.members.find((m) => m.planId === p.id && m.userId === cara.id)!.muted, true, `"${text}" mutes`);
+  }
+});
+
+test("stop: \"I can't stop by Saturday\" doesn't mute anyone", async () => {
+  const { repo, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(CARA, "I can't stop by Saturday");
+  const cara = await repo.upsertUserByAddress(CARA);
+  const p = await plan();
+  assert.equal(repo.members.find((m) => m.planId === p.id && m.userId === cara.id)!.muted, false);
+});
+
+test("stop: \"stop, Friday works\" doesn't mute, and counts as a yes for a Friday time", async () => {
+  const { repo, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner friday");
+  const [friday] = repo.slots;
+  await dm(BOB, "stop, Friday works");
+  const bob = await repo.upsertUserByAddress(BOB);
+  const p = await plan();
+  assert.equal(repo.members.find((m) => m.planId === p.id && m.userId === bob.id)!.muted, false, "not muted");
+  assert.ok(repo.responses.some((r) => r.userId === bob.id && r.slotId === friday.id && r.vote === "yes"), "counted as a yes");
+});
+
+test("stop: the organizer muting themselves gets no DM about it", async () => {
+  const { messenger, send, dm, repo } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(ALICE, "stop");
+  const ackToAlice = messenger.outbox.filter((o) => o.to === ALICE && o.kind === "direct");
+  assert.ok(ackToAlice.some((o) => o.content === "Got it, no more reminders for this plan."));
+  assert.ok(!ackToAlice.some((o) => /turned off reminders/.test(o.content)), "no notice to herself");
+  const alice = await repo.upsertUserByAddress(ALICE);
+  assert.equal(repo.members.find((m) => m.userId === alice.id)!.muted, true);
+});
+
+// ─── whoever: the early lock waits for everyone in; the deadline decides ───
+
+test("whoever: the organizer's yes doesn't lock the time early; the plan stays open until the deadline", async () => {
+  const { repo, send, dm, plan, advance, coordinator } = setup();
+  await send(ALICE, "@coral dinner next weekend, whoever's free");
+  await dm(ALICE, "yes");
+  assert.equal((await plan()).status, "proposed", "Bob and Cara are still in");
+
+  const p = await plan();
+  advance(Date.parse(p.deadline!) - Date.parse(p.roundStartedAt!) + 1000);
+  await coordinator.tick();
+  const done = await plan();
+  assert.equal(done.status, "locked", "the deadline locks the most-voted time");
+  assert.equal(repo.slots.find((s) => s.id === done.lockedSlotId)!.round, 1);
+});
+
+test("whoever: once everyone still in has said yes, it locks early", async () => {
+  const { send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend, whoever's free");
+  await dm(ALICE, "yes");
+  await dm(BOB, "yes");
+  await dm(CARA, "yes");
+  assert.equal((await plan()).status, "locked");
+});
+
+// ─── explicit requirements survive a mode change ───
+
+test("attendance: a mode change keeps people who were named required, and changes the default for everyone else", async () => {
+  const { repo, send, plan } = setup();
+  await repo.upsertUserByAddress(BOB, { name: "Bob" });
+  await repo.upsertUserByAddress(CARA, { name: "Cara" });
+  await send(ALICE, "@coral dinner next weekend, Bob is required");
+  const p = await plan();
+  const roleOf = async (address: string) => {
+    const u = await repo.upsertUserByAddress(address);
+    return repo.members.find((m) => m.planId === p.id && m.userId === u.id)!.role;
+  };
+  assert.equal(await roleOf(BOB), "essential");
+  assert.equal(await roleOf(CARA), "essential", "Cara is required by default under everyone");
+
+  await send(ALICE, "@coral whoever's free");
+  assert.equal(await roleOf(BOB), "essential", "Bob was named, so he stays required");
+  assert.equal(await roleOf(CARA), "optional", "Cara gets the whoever default: a headcount");
+
+  await send(ALICE, "@coral everyone has to make it");
+  assert.equal(await roleOf(BOB), "essential");
+  assert.equal(await roleOf(CARA), "essential", "back to everyone: Cara is required again");
 });

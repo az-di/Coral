@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   computeDeadline,
   evaluateRound,
+  quietAdjusted,
   reminderDue,
   tally,
 } from "../src/plans/rules.ts";
@@ -16,6 +17,8 @@ const member = (userId: string, extra: Partial<PlanMember> = {}): PlanMember => 
   remindersSent: 0,
   lastRemindedAt: null,
   timedOut: false,
+  muted: false,
+  roleExplicit: false,
   ...extra,
 });
 const slot = (id: string, hour: number): CandidateSlot => ({
@@ -43,15 +46,33 @@ test("deadline: 24h or halfway to the earliest slot, whichever is sooner", () =>
   assert.equal(computeDeadline(now, new Date(6 * H), 2).getTime(), 2 * H);
 });
 
-test("reminders: at most two, at 50% and 85% of the window", () => {
-  const start = new Date(0);
-  const deadline = new Date(10 * H);
-  assert.equal(reminderDue({ remindersSent: 0 }, start, deadline, new Date(4 * H)), null);
-  assert.equal(reminderDue({ remindersSent: 0 }, start, deadline, new Date(5 * H)), 0);
-  assert.equal(reminderDue({ remindersSent: 1 }, start, deadline, new Date(6 * H)), null);
-  assert.equal(reminderDue({ remindersSent: 1 }, start, deadline, new Date(8.5 * H)), 1);
-  assert.equal(reminderDue({ remindersSent: 2 }, start, deadline, new Date(9.9 * H)), null);
-  assert.equal(reminderDue({ remindersSent: 0 }, start, deadline, new Date(11 * H)), null);
+test("nudges: a day, 3 hours, then 30 minutes before the deadline; at most three; none to a muted person", () => {
+  // Round starts 10:00 UTC, deadline 20:00 UTC. The day-before nudge doesn't fit, so two are left.
+  const start = new Date(Date.UTC(2026, 10, 7, 10));
+  const deadline = new Date(Date.UTC(2026, 10, 7, 20));
+  const at = (h: number) => new Date(start.getTime() + h * H);
+  assert.equal(reminderDue({ remindersSent: 0 }, start, deadline, at(6.9), "UTC"), null);
+  assert.equal(reminderDue({ remindersSent: 0 }, start, deadline, at(7), "UTC"), 0, "3 hours before the deadline");
+  assert.equal(reminderDue({ remindersSent: 1 }, start, deadline, at(9.4), "UTC"), null);
+  assert.equal(reminderDue({ remindersSent: 1 }, start, deadline, at(9.5), "UTC"), 1, "30 minutes before");
+  assert.equal(reminderDue({ remindersSent: 2 }, start, deadline, at(9.9), "UTC"), null, "no more than the room allows");
+  assert.equal(reminderDue({ remindersSent: 0, muted: true }, start, deadline, at(8), "UTC"), null, "muted: no nudges");
+});
+
+test("nudges: one due in quiet hours goes out at the last allowed minute before them", () => {
+  // Round starts 20:00 on the 7th; the deadline is 10:00 on the 8th. "3 hours before" is 07:00: quiet.
+  const start = new Date(Date.UTC(2026, 10, 7, 20));
+  const deadline = new Date(Date.UTC(2026, 10, 8, 10));
+  const lastAllowed = Date.UTC(2026, 10, 7, 21, 59);
+  assert.equal(reminderDue({ remindersSent: 0 }, start, deadline, new Date(lastAllowed - 60_000), "UTC"), null);
+  assert.equal(reminderDue({ remindersSent: 0 }, start, deadline, new Date(lastAllowed), "UTC"), 0);
+});
+
+test("nudges: when the round started in quiet hours, the first allowed time after them, if before the deadline", () => {
+  const start = Date.UTC(2026, 10, 7, 23);
+  const deadline = Date.UTC(2026, 10, 8, 10);
+  assert.equal(quietAdjusted(Date.UTC(2026, 10, 8, 7), start, deadline, "UTC"), Date.UTC(2026, 10, 8, 8));
+  assert.equal(quietAdjusted(Date.UTC(2026, 10, 8, 7), start, Date.UTC(2026, 10, 8, 7, 30), "UTC"), null, "no allowed time left");
 });
 
 test("maybe counts as half a yes", () => {

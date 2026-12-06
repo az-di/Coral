@@ -11,7 +11,7 @@ import { Coordinator } from "../src/plans/coordinator.ts";
 import { createServer } from "../src/server.ts";
 
 const TZ = "America/Los_Angeles";
-const [MAYA, JORDAN, PRIYA, SAM, THEO] = MOCK_USERS.map((u) => u.phone);
+const [MAYA, JORDAN, PRIYA, SAM, THEO, ALEX] = MOCK_USERS.map((u) => u.phone);
 
 test("mock messenger delivers group messages and private threads to the mock chat", async () => {
   const chat = new MockChat(MOCK_BOT, () => new Date("2026-10-28T17:00:00Z"));
@@ -155,7 +155,7 @@ test("mock chat runs a full plan through the real webhook path", async (t) => {
   const ff = await post("/mock/api/fast-forward", { hours: 12 });
   assert.equal(ff.body.plan.status, "proposed");
   const later = chat.directs.slice(sentBefore);
-  assert.deepEqual(later.map((d) => d.to), [THEO]);
+  assert.deepEqual(later.map((d) => d.to).sort(), [THEO, ALEX].sort());
   assert.match(later[0].text, /Voting closes/);
   assert.ok(Math.abs(Date.parse(ff.body.now) - Date.parse("2026-10-29T05:00:00Z")) < 5000);
 
@@ -163,8 +163,8 @@ test("mock chat runs a full plan through the real webhook path", async (t) => {
   const done = await post("/mock/api/fast-forward", { to: "deadline" });
   assert.equal(done.body.plan.status, "locked");
   assert.equal(done.body.plan.lockedLabel, "Sat, Nov 7, 6:00–8:00 PM");
-  assert.match(chat.messages.at(-1)!.text, /Locked in: dinner, Sat, Nov 7, 6:00–8:00 PM\. Didn't hear from Theo\./);
-  assert.equal(chat.directs.at(-1)!.to, THEO);
+  assert.match(chat.messages.at(-1)!.text, /Locked in: dinner, Sat, Nov 7, 6:00–8:00 PM\. Didn't hear from Theo and Alex\./);
+  assert.deepEqual(chat.directs.slice(-2).map((d) => d.to).sort(), [THEO, ALEX].sort());
   assert.equal((await post("/mock/api/fast-forward", { to: "deadline" })).status, 409, "nothing left to wait for");
 
   const reset = await post("/mock/api/reset");
@@ -218,7 +218,7 @@ test("mock data: a no moves on to the next dinner time", async (t) => {
   assert.deepEqual(proposedTimes(chat), ["Sat, Nov 7, 6:00–8:00 PM", "Sat, Nov 7, 8:00–10:00 PM"]);
   assert.match(proposalsTo(chat, THEO)[1].text, /^That time didn't work for everyone, so how about this for dinner instead\?/);
 
-  for (const from of [MAYA, JORDAN, PRIYA, SAM, THEO]) {
+  for (const from of [MAYA, JORDAN, PRIYA, SAM, THEO, ALEX]) {
     await post("/mock/api/react", { from, target: proposalsTo(chat, from)[1].handle, emoji: "👍" });
   }
   await until(() => /Locked in: dinner, Sat, Nov 7, 8:00–10:00 PM/.test(chat.messages.at(-1)!.text), "lock in round 2");

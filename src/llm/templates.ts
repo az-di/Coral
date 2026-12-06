@@ -131,7 +131,35 @@ ${howToVote(m.reactions)} Please answer by ${m.deadlineLabel}.`;
     case "organizer_only":
       return `Only ${m.organizerName}, who started this plan, can change who's required.`;
     case "attendance_set":
-      return attendanceText(m.attendance, m.activity);
+      return m.capped !== null && m.attendance.kind === "min"
+        ? `There are only ${m.capped} people here, so I'll need all ${m.capped}.`
+        : attendanceText(m.attendance, m.activity);
+    case "nudge": {
+      const who = m.organizerName ? `${m.organizerName} is` : "the group is";
+      return `Hey${m.name ? ` ${m.name}` : ""}, ${who} hoping you can make ${m.activity} on ${m.slotLabel}. ${howToVote(m.reactions)} Voting closes ${m.deadlineLabel}.`;
+    }
+    case "nudged":
+      return m.count === 1
+        ? "Reminded the person who hasn't answered yet."
+        : `Reminded the ${m.count} people who haven't answered yet.`;
+    case "nudge_none":
+      return "Nobody needs a nudge right now.";
+    case "nudge_muted":
+      return "Everyone still out has asked not to be reminded, so there's nobody to nudge.";
+    case "nudge_wait":
+      return `I nudged people recently. I can nudge again ${m.when}.`;
+    case "nudge_status":
+      return `Still waiting on ${list(m.names)} for ${m.activity}. Voting closes ${m.deadlineLabel}.`;
+    case "nudge_stop_ack":
+      return m.organizerName
+        ? `Got it, no more reminders for this plan. I'll let ${m.organizerName} know.`
+        : "Got it, no more reminders for this plan.";
+    case "nudge_muted_notice":
+      return `${m.name} turned off reminders for this plan.`;
+    case "nudge_organizer_only":
+      return `Only ${m.organizerName} can nudge people for ${m.activity}.`;
+    case "attendance_organizer_only":
+      return `Only ${m.organizerName} can change how many people need to come.`;
     case "follow_up_ask":
       return "Got it. Is there a time that works better for you? Reply with a time, or tell me when you're busy.";
     case "follow_up_constraint":

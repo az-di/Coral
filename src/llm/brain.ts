@@ -75,7 +75,28 @@ export type BotMessage =
   /** In a plan, but there's no time to vote on yet. */
   | { kind: "nothing_to_vote" }
   | { kind: "pick_invalid"; activity: string; optionCount: number }
-  | { kind: "attendance_set"; activity: string; attendance: Attendance }
+  /** `capped`: the group has fewer people than the count asked for, so all of them are needed. */
+  | { kind: "attendance_set"; activity: string; attendance: Attendance; capped: number | null }
+  /** To a person still to answer: the organizer's nudge, restating the time. */
+  | { kind: "nudge"; name: string | null; organizerName: string | null; activity: string; slotLabel: string; deadlineLabel: string; reactions?: boolean }
+  /** Group: how many were reminded. Names stay out of the group. */
+  | { kind: "nudged"; count: number }
+  /** Group: nothing to nudge (everyone's answered, or the plan isn't voting). */
+  | { kind: "nudge_none" }
+  /** Group: the people still out have asked not to be reminded. */
+  | { kind: "nudge_muted" }
+  /** Group: a nudge went out too recently; the next one is allowed at `when`. */
+  | { kind: "nudge_wait"; when: string }
+  /** To the organizer: who is still to answer. */
+  | { kind: "nudge_status"; activity: string; names: string[]; deadlineLabel: string }
+  /** To a person who asked to stop reminders. `organizerName` is null when they are the organizer. */
+  | { kind: "nudge_stop_ack"; organizerName: string | null }
+  /** To the organizer: someone turned off reminders for the plan. */
+  | { kind: "nudge_muted_notice"; name: string }
+  /** Group: a non-organizer tried to nudge. */
+  | { kind: "nudge_organizer_only"; organizerName: string; activity: string }
+  /** A non-organizer tried to change who has to make it. */
+  | { kind: "attendance_organizer_only"; organizerName: string }
   // The "is there a time that works better?" step. Exact copy, never rewritten.
   /** To an essential member who said no. */
   | { kind: "follow_up_ask" }
