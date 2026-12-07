@@ -97,6 +97,10 @@ export type BotMessage =
   | { kind: "nudge_stop_ack"; organizerName: string | null }
   /** To the organizer: someone turned off reminders for the plan. */
   | { kind: "nudge_muted_notice"; name: string }
+  /** To a person who turned reminders back on. */
+  | { kind: "nudge_unmute_ack" }
+  /** To the organizer: someone turned reminders back on. */
+  | { kind: "nudge_unmuted_notice"; name: string }
   /** Group: a non-organizer tried to nudge. */
   | { kind: "nudge_organizer_only"; organizerName: string; activity: string }
   /** A non-organizer tried to change who has to make it. */
@@ -131,7 +135,44 @@ export type Interpretation =
   | { kind: "constraint"; windows: { start: string; end: string }[] }
   | { kind: "other" };
 
+/**
+ * What a message to the bot is about, for anything the rules don't settle. A vote can carry
+ * a constraint ("no, I can't do Saturdays") and a constraint can be a no on the current time.
+ */
+export type MessageKind =
+  | "vote"
+  | "constraint"
+  | "suggested_time"
+  | "mute"
+  | "unmute"
+  | "duration_change"
+  | "attendance_change"
+  | "role_change"
+  | "nudge"
+  | "new_request"
+  | "question"
+  | "other";
+
+export interface Classification {
+  kind: MessageKind;
+  vote?: Vote;
+  /** Times the message says can't work (constraint, or a no with one), or the time suggested. UTC ISO. */
+  windows?: { start: string; end: string }[];
+  /** The length as written: "3 hours", "90 min", "longer". */
+  durationText?: string;
+  attendance?: Attendance;
+}
+
+export interface ClassifyContext {
+  now: Date;
+  timezone: string;
+  /** The open plan's window: day names mean the day inside it. */
+  window?: { start: string; end: string };
+}
+
 export interface Brain {
+  /** Rules first, then (with an API key) one classification call. Null when neither understands. */
+  classify(text: string, ctx: ClassifyContext): Promise<Classification | null>;
   /** One parse per @mention (the mention itself already stripped). */
   interpret(text: string, opts: { now: Date; timezone: string; window?: { start: string; end: string } }): Promise<Interpretation>;
   compose(message: BotMessage): Promise<string>;

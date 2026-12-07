@@ -25,6 +25,7 @@ import type {
 } from "../types.ts";
 import { EVERYONE } from "../types.ts";
 import { readConstraint } from "../llm/rules.ts";
+import { DURATION_CHANGE, isMuteRequest, isUnmuteRequest, NUDGE_COMMAND } from "../messaging/intent.ts";
 import { formatDuration, parseDurationReply } from "./duration.ts";
 import { KeyedLock } from "./lock.ts";
 import { mergePreferences, describeUpdate } from "./preferences.ts";
@@ -161,6 +162,7 @@ export class Coordinator {
             break;
           case "roles":
           case "other":
+            if (meaning.kind === "other" && (await this.handleClassifiedMention(open, sender, text, groupId))) break;
             // A bare name can answer "Which Sam do you mean?", so "other" goes to the open plan too.
             if (open) await this.handleOpenMention(open, sender, text, meaning.kind === "roles" ? meaning.roles : []);
             else await this.say(groupId, { kind: "parse_failed" });
@@ -684,7 +686,7 @@ export class Coordinator {
   }
 
   private async handleVotes(plan: Plan, voter: User, msg: InboundMessage, slots: CandidateSlot[]): Promise<void> {
-    if (!msg.reaction && STOP_REQUEST.test(msg.text.trim())) {
+    if (!msg.reaction && isMuteRequest(msg.text)) {
       await this.muteReminders(plan, voter);
       return;
     }
@@ -703,6 +705,7 @@ export class Coordinator {
     if (!recorded && !msg.reaction && (await this.readDmAsVote(plan, voter, msg, slots))) return;
     if (!recorded) {
       // A reaction that isn't a vote (a laugh) needs no answer; unclear text does.
+      if (!msg.reaction && (await this.handleClassifiedDm(plan, voter, msg, slots))) return;
       if (!msg.reaction) {
         await this.sayDirect(voter.address, {
           kind: "vote_unclear",
@@ -1031,6 +1034,102 @@ export class Coordinator {
     return (await this.repo.listMembers(plan.id)).some((m) => m.userId === user.id);
   }
 
+  /** "I'm back" in a DM: reminders for this plan are on again. */
+  private async unmuteReminders(plan: Plan, voter: User): Promise<void> {
+    const member = (await this.repo.listMembers(plan.id)).find((m) => m.userId === voter.id);
+    if (!member) {
+      await this.sayDirect(voter.address, { kind: "nothing_to_vote" });
+      return;
+    }
+    await this.repo.updateMember(plan.id, voter.id, { muted: false });
+    await this.sayDirect(voter.address, { kind: "nudge_unmute_ack" });
+    const organizer = await this.repo.getUser(plan.organizerId);
+    if (voter.id !== plan.organizerId && organizer) {
+      await this.sayDirect(organizer.address, { kind: "nudge_unmuted_notice", name: displayName(voter) });
+    }
+  }
+
+  /**
+   * A DM the rules couldn't read as a vote or a suggestion: the classifier (rules, then one
+   * Claude call with a key) decides what it is. Returns false when it still isn't clear.
+   */
+  private async handleClassifiedDm(plan: Plan, voter: User, msg: InboundMessage, slots: CandidateSlot[]): Promise<boolean> {
+    const c = await this.brain.classify(msg.text, { now: this.now(), timezone: this.timezone, window: planWindow(plan) });
+    if (!c) return false;
+    const slot = slots[0];
+    switch (c.kind) {
+      case "mute":
+        await this.muteReminders(plan, voter);
+        return true;
+      case "unmute":
+        await this.unmuteReminders(plan, voter);
+        return true;
+      case "vote": {
+        if (!c.vote || !slot) return false;
+        await this.repo.recordVote(plan.id, slot.id, voter.id, c.vote);
+        if (c.windows?.length) await this.saveConstraints(plan.id, voter, c.windows);
+        await this.sayDirect(voter.address, { kind: "vote_noted", activity: plan.request.activity, slotLabel: this.slotLabel(slot, plan), vote: c.vote });
+        await this.advance(plan, false, !c.windows?.length);
+        return true;
+      }
+      case "constraint":
+        if (!c.windows?.length) return false;
+        await this.saveConstraints(plan.id, voter, c.windows);
+        await this.sayDirect(voter.address, { kind: "follow_up_constraint", label: windowsLabel(c.windows, plan.timezone) });
+        return true;
+      case "suggested_time": {
+        const w = c.windows?.[0];
+        if (!w) return false;
+        return this.suggestWhileOpen(plan, voter, { start: w.start, end: w.end, from: null, to: null });
+      }
+      case "duration_change": {
+        const set = c.durationText ? parseDurationReply(c.durationText, plan.request.durationMinutes) : null;
+        if (set?.kind !== "set") return false;
+        await this.changeDuration(plan, voter, set.minutes);
+        return true;
+      }
+      case "attendance_change":
+        if (!c.attendance) return false;
+        await this.applyAttendance(plan, voter, c.attendance);
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * A group mention the rules didn't read as a request: mute, unmute, a length or
+   * attendance change, a constraint, or a nudge, from anyone in the open plan.
+   */
+  private async handleClassifiedMention(open: Plan | null, sender: User, text: string, groupId: string): Promise<boolean> {
+    const c = await this.brain.classify(text, { now: this.now(), timezone: this.timezone, window: open ? planWindow(open) : undefined });
+    if (!c) return false;
+    const planKinds = ["mute", "unmute", "duration_change", "attendance_change", "constraint", "nudge"];
+    if (!planKinds.includes(c.kind)) return false;
+    if (!open) {
+      await this.say(groupId, { kind: "nothing_scheduled" });
+      return true;
+    }
+    if (c.kind === "attendance_change" && c.attendance) {
+      await this.applyAttendance(open, sender, c.attendance);
+      return true;
+    }
+    if (c.kind === "nudge") {
+      await this.handleNudge(open, sender);
+      return true;
+    }
+    if (!(await this.isMember(open, sender))) return false;
+    if (c.kind === "mute") await this.muteReminders(open, sender);
+    else if (c.kind === "unmute") await this.unmuteReminders(open, sender);
+    else if (c.kind === "constraint" && c.windows?.length) await this.applyConstraint(open, sender, c.windows);
+    else if (c.kind === "duration_change" && c.durationText) {
+      const set = parseDurationReply(c.durationText, open.request.durationMinutes);
+      if (set?.kind !== "set") return false;
+      await this.changeDuration(open, sender, set.minutes);
+    } else return false;
+    return true;
+  }
+
   /**
    * "stop" in a DM: no more reminders for this plan. The person still counts and
    * hears the outcome. The organizer hears about it, unless they're the one who muted.
@@ -1081,7 +1180,14 @@ export class Coordinator {
       await this.advance(plan, false);
       return true;
     }
-    if (meaning.kind === "request") return this.suggestWhileOpen(plan, voter, meaning.request);
+    if (meaning.kind === "request") {
+      return this.suggestWhileOpen(plan, voter, {
+        start: meaning.request.windowStart,
+        end: meaning.request.windowEnd,
+        from: meaning.request.timeRequested ? meaning.request.preferredStartHour : null,
+        to: meaning.request.timeRequested ? meaning.request.preferredEndHour : null,
+      });
+    }
     if (meaning.kind === "constraint") {
       await this.saveConstraints(plan.id, voter, meaning.windows);
       const hit = meaning.windows.some((w) => overlaps(w.start, w.end));
@@ -1102,14 +1208,8 @@ export class Coordinator {
    * round's time stays open for votes; a yes from the organizer moves to the suggested time,
    * a no (or no answer) goes back to the round as it was.
    */
-  private async suggestWhileOpen(plan: Plan, voter: User, request: ParsedRequest): Promise<boolean> {
-    const suggestion = {
-      start: request.windowStart,
-      end: request.windowEnd,
-      from: request.timeRequested ? request.preferredStartHour : null,
-      to: request.timeRequested ? request.preferredEndHour : null,
-      suggestedBy: displayName(voter),
-    };
+  private async suggestWhileOpen(plan: Plan, voter: User, window: { start: string; end: string; from: number | null; to: number | null }): Promise<boolean> {
+    const suggestion = { ...window, suggestedBy: displayName(voter) };
     const organizer = await this.repo.getUser(plan.organizerId);
     const told = organizer
       ? await this.sayDirect(organizer.address, {
@@ -1403,13 +1503,7 @@ const DURATION_COOLDOWN_MS = 10 * 60_000;
 /** How long the organizer has to answer a suggestion made while a round is open. */
 const SUGGESTION_WAIT_MS = 30 * 60_000;
 
-/** "make it 3 hours", "change it to 90 minutes": a length change. */
-const DURATION_CHANGE = /^(?:make it|change (?:it )?to|let'?s make it|let'?s do|switch (?:it )?to|go with)\s+/i;
 
-/** "@coral nudge" (or "remind"): the organizer asks the room to answer. */
-const NUDGE_COMMAND = /^(?:nudge|remind)\b(?: (?:everyone|people|them|the group))?[\s.!]*$/i;
-/** A DM that asks to stop reminders for a plan. */
-const STOP_REQUEST = /^(?:please )?(?:stop(?: (?:reminders|nudges|messages|texts|reminding me|nudging me|texting me|messaging me))?|no more (?:reminders|nudges|messages|texts)|don'?t (?:remind|nudge|text|message) me)[\s.!]*$/i;
 
 /** The plan's activity and, when known, its chat: "dinner in #friends". Tells plans apart in DMs. */
 const planLabel = (plan: Plan) => (plan.groupName ? `${plan.request.activity} in ${plan.groupName}` : plan.request.activity);

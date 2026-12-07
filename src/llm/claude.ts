@@ -5,7 +5,8 @@ import { normalizeBlock } from "../plans/preferences.ts";
 import type { RoleStatement } from "../plans/roles.ts";
 import type { Attendance, ParsedRequest, PreferenceUpdate, WeeklyBlock } from "../types.ts";
 import { zonedTimeToUtc } from "../time.ts";
-import type { BotMessage, Brain, Interpretation } from "./brain.ts";
+import type { BotMessage, Brain, Classification, ClassifyContext, Interpretation } from "./brain.ts";
+import { classifyWithRules } from "./classify.ts";
 import { interpretWithRules } from "./interpret.ts";
 import { ACTIVITY_DEFAULTS } from "./rules.ts";
 import { renderTemplate } from "./templates.ts";
@@ -204,6 +205,35 @@ function toInterpretation(out: Interpreted, opts: { now: Date; timezone: string;
   }
 }
 
+// One call for any message the rules don't settle: what it is about, in one of a few kinds.
+const ClassifySchema = z.object({
+  kind: z.enum(["vote", "constraint", "suggested_time", "mute", "unmute", "duration_change", "attendance_change", "role_change", "nudge", "new_request", "question", "other"]),
+  vote: z.enum(["yes", "no", "maybe"]).nullable().describe("vote only: yes, no or maybe."),
+  windows: z
+    .array(z.object({ start_local: z.string(), end_local: z.string() }))
+    .describe("vote with a constraint, constraint, or suggested_time: the local times named (YYYY-MM-DDTHH:mm). Empty otherwise."),
+  duration_text: z.string().nullable().describe("duration_change only: the length as written, e.g. '3 hours', '90 min', 'longer'."),
+  attendance_mode: z.enum(["everyone", "min", "whoever"]).nullable(),
+  attendance_min: z.number().int().nullable(),
+});
+
+export type ClassifyOutput = z.infer<typeof ClassifySchema>;
+
+const CLASSIFY_SYSTEM = `You classify one message sent to a group-planning bot named Coral, in a private chat about a plan or in the group. Pick the one kind it is:
+- vote: a reply to a proposed time. vote is yes, no or maybe. If it also says a time can't work ("no, I can't do Saturdays"), add windows.
+- constraint: says a time can't work, without voting on the current one ("I can't do Saturday").
+- suggested_time: proposes a different time ("how about Thursday instead", "next Sunday works better"). Add windows.
+- mute: asks Coral to stop messaging or reminding them ("can you stop bugging me", "leave me alone"). Only when that's the whole point of the message.
+- unmute: asks for reminders again.
+- duration_change: changes how long the plan is ("let's do 3 hrs", "make it longer"). Add duration_text.
+- attendance_change: says who has to come ("whoever can make it", "as long as 4 of us can").
+- role_change: says someone is required or optional.
+- nudge: asks the room to answer ("ping the people who haven't answered").
+- new_request: asks to plan something new.
+- question: asks about the plan ("when is it again?").
+- other: anything else, including "stop, Friday works" (a time, not a stop) and chatter.
+Use the current local time and the plan's window to read day names. Output only the structured fields.`;
+
 export class ClaudeBrain implements Brain {
   private client: Anthropic;
 
@@ -244,6 +274,31 @@ export class ClaudeBrain implements Brain {
     } catch (err) {
       console.error("[claude] interpret failed, using rules:", err);
       return rules.result;
+    }
+  }
+
+  /** Rules first; one classification call when they don't settle it; null when that fails too. */
+  async classify(text: string, ctx: ClassifyContext): Promise<Classification | null> {
+    const rules = classifyWithRules(text, ctx);
+    if (rules) return rules;
+    const nowLocal = new Intl.DateTimeFormat("en-US", { timeZone: ctx.timezone, dateStyle: "full", timeStyle: "short" }).format(ctx.now);
+    const planNote = ctx.window
+      ? `\nThe plan runs ${new Date(ctx.window.start).toISOString()} to ${new Date(ctx.window.end).toISOString()}; day names mean the day inside it.`
+      : "";
+    try {
+      const response = await this.client.beta.messages.parse({
+        model: MODEL,
+        max_tokens: 1000,
+        ...fallback(),
+        system: CLASSIFY_SYSTEM,
+        output_config: { effort: "low", format: betaZodOutputFormat(ClassifySchema) },
+        messages: [{ role: "user", content: `Current local time: ${nowLocal} (${ctx.timezone}).${planNote}\n\nMessage: ${text}` }],
+      });
+      if (response.stop_reason === "refusal" || !response.parsed_output) return null;
+      return toClassification(response.parsed_output, ctx);
+    } catch (err) {
+      console.error("[claude] classify failed:", err);
+      return null;
     }
   }
 
@@ -292,6 +347,29 @@ export class ClaudeBrain implements Brain {
 function keepsFacts(draft: string, rewrite: string): boolean {
   const mustKeep = draft.match(/https?:\/\/\S+|\d{1,2}:\d{2}/g) ?? [];
   return mustKeep.every((token) => rewrite.includes(token.replace(/[.,!?)]+$/, "")));
+}
+
+function toClassification(out: z.infer<typeof ClassifySchema>, ctx: ClassifyContext): Classification {
+  const windows = out.windows.flatMap((w) => {
+    const start = localToIso(w.start_local, ctx.timezone);
+    const end = localToIso(w.end_local, ctx.timezone);
+    return start && end && start < end ? [{ start, end }] : [];
+  });
+  switch (out.kind) {
+    case "vote":
+      return out.vote ? { kind: "vote", vote: out.vote, ...(windows.length && { windows }) } : { kind: "other" };
+    case "constraint":
+    case "suggested_time":
+      return windows.length ? { kind: out.kind, windows } : { kind: "other" };
+    case "duration_change":
+      return out.duration_text ? { kind: "duration_change", durationText: out.duration_text } : { kind: "other" };
+    case "attendance_change": {
+      const attendance = toAttendance({ mode: out.attendance_mode ?? "everyone", min_count: out.attendance_min });
+      return attendance ? { kind: "attendance_change", attendance } : { kind: "other" };
+    }
+    default:
+      return { kind: out.kind };
+  }
 }
 
 function clamp(n: number, min: number, max: number) {

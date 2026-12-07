@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { localHour } from "../src/calendar/slots.ts";
 import { MemoryRepo } from "../src/db/memory.ts";
 import { TemplateBrain } from "../src/llm/index.ts";
+import { classifyWithRules } from "../src/llm/classify.ts";
 import { imessageAddress } from "../src/messaging/address.ts";
 import { parseInbound } from "../src/messaging/providers/sendblue/parse.ts";
 import { ConsoleMessenger } from "../src/messaging/providers/console/index.ts";
@@ -21,14 +22,14 @@ const number = imessageAddress.unwrap;
 /** The follow-up question's wait (30 minutes). The default is 0: no question, the next round goes out at once. */
 const FOLLOW_UP = 30 * 60_000;
 
-function setup({ askDuration = false, followUpWaitMs = 0 } = {}) {
+function setup({ askDuration = false, followUpWaitMs = 0, brain = new TemplateBrain() }: { askDuration?: boolean; followUpWaitMs?: number; brain?: TemplateBrain } = {}) {
   const repo = new MemoryRepo();
   const messenger = new ConsoleMessenger();
   let now = new Date("2026-10-28T17:00:00Z"); // Wed 10:00 PDT
   const coordinator = new Coordinator({
     repo,
     messenger,
-    brain: new TemplateBrain(),
+    brain,
     now: () => now,
     timezone: "America/Los_Angeles",
     calendarsEnabled: false, askDuration, followUpWaitMs,
@@ -128,7 +129,7 @@ test("a private reply that isn't a vote asks again", async () => {
   await dm(BOB, "what's the address?");
   assert.equal(repo.responses.length, 0);
   assert.equal(messenger.outbox.at(-1)!.to, BOB);
-  assert.match(messenger.outbox.at(-1)!.content, /^Sorry, I didn't catch that. Can you make dinner on /);
+  assert.match(messenger.outbox.at(-1)!.content, /^Sorry, I didn't catch that\. Reply 👍, 👎, or ❓ to the time, or say 'stop' to pause reminders\./);
 });
 
 test("a vote on a time from an earlier round is turned away with the current time", async () => {
@@ -1110,4 +1111,50 @@ test("a group \"I can't do Saturdays\" during a plan is about that plan, not a s
   const bob = await repo.upsertUserByAddress(BOB);
   assert.equal(repo.preferences.size, 0, "not saved as a standing preference");
   assert.deepEqual((await plan()).constraints.map((c) => c.userId), [bob.id], "saved for this plan");
+});
+
+// ─── messages in natural phrasing reach the right handler ───
+
+test("a casual DM stop mutes reminders, and a casual DM turn-back-on unmutes them", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  const cara = await repo.upsertUserByAddress(CARA);
+  await dm(CARA, "can you stop bugging me");
+  const planId = (await plan()).id;
+  assert.equal(repo.members.find((m) => m.userId === cara.id && m.planId === planId)!.muted, true);
+  assert.ok(messenger.outbox.some((o) => o.to === CARA && /^Got it, no more reminders for this plan\./.test(o.content)));
+  await dm(CARA, "turn reminders back on");
+    assert.equal(repo.members.find((m) => m.userId === cara.id && m.planId === planId)!.muted, false);
+  assert.ok(messenger.outbox.some((o) => o.to === CARA && o.content === "Okay, reminders are back on for this plan."));
+});
+
+test("a thanks-only DM is not a vote, and gets the short hint", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(CARA, "k thx");
+  const cara = await repo.upsertUserByAddress(CARA);
+  assert.equal(repo.responses.filter((r) => r.userId === cara.id).length, 0);
+  assert.match(messenger.outbox.at(-1)!.content, /^Sorry, I didn't catch that\. Reply 👍, 👎, or ❓ to the time, or say 'stop' to pause reminders\./);
+  assert.equal((await plan()).status, "proposed");
+});
+
+test("a group mention asking Coral to stop mutes the sender in the open plan", async () => {
+  const { repo, send, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await send(CARA, "@coral can you stop bugging me");
+  const cara = await repo.upsertUserByAddress(CARA);
+  const planId = (await plan()).id;
+  assert.equal(repo.members.find((m) => m.userId === cara.id && m.planId === planId)!.muted, true);
+});
+
+test("a message the classifier reads as a vote is recorded as one", async () => {
+  // Stands in for the model: it reads a phrasing the rules don't know as a yes.
+  const brain = new TemplateBrain();
+  brain.classify = async (text, ctx) => (text === "heh say less" ? { kind: "vote", vote: "yes" } : classifyWithRules(text, ctx));
+  const { repo, send, dm, plan } = setup({ brain });
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(BOB, "heh say less");
+  const bob = await repo.upsertUserByAddress(BOB);
+  assert.ok(repo.responses.some((r) => r.userId === bob.id && r.vote === "yes"), "recorded as a yes");
+  assert.equal((await plan()).status, "proposed");
 });

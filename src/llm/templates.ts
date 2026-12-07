@@ -128,7 +128,7 @@ ${howToVote(m.reactions)} Please answer by ${m.deadlineLabel}.`;
     case "vote_noted":
       return `Got it, you're a ${m.vote} for ${m.activity} on ${m.slotLabel}.`;
     case "vote_unclear":
-      return `Sorry, I didn't catch that. Can you make ${m.activity} on ${m.slotLabel}? ${howToVote(m.reactions)}`;
+      return `Sorry, I didn't catch that. Reply ${m.reactions === false ? "yes, no, or maybe" : "👍, 👎, or ❓"} to the time, or say 'stop' to pause reminders.`;
     case "vote_stale":
       return `That time for ${m.activity} has been replaced. The latest is ${m.slotLabel}. Can you make that one?`;
     case "vote_closed":
@@ -165,6 +165,10 @@ ${howToVote(m.reactions)} Please answer by ${m.deadlineLabel}.`;
       return m.organizerName
         ? `Got it, no more reminders for this plan. I'll let ${m.organizerName} know.`
         : "Got it, no more reminders for this plan.";
+    case "nudge_unmute_ack":
+      return "Okay, reminders are back on for this plan.";
+    case "nudge_unmuted_notice":
+      return `${m.name} turned reminders back on for this plan.`;
     case "nudge_muted_notice":
       return `${m.name} turned off reminders for this plan.`;
     case "nudge_organizer_only":

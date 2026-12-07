@@ -1,5 +1,6 @@
 import type { Vote } from "../types.ts";
 import type { InboundMessage } from "./types.ts";
+import { normalizeMessage, wordVote } from "./intent.ts";
 
 /**
  * A single vote extracted from a message. `optionNumber` is null when the
@@ -28,17 +29,7 @@ const REACTION_VOTES: Record<string, Vote> = {
   "?": "maybe",
 };
 
-const YES = /^(y|yes|yep|yeah|yup|sure|ok|okay|works|works for me|down|i'm down|im down|👍|✅)$/i;
-const NO = /^(n|no|nope|nah|can't|cant|can't make it|cant make it|doesn't work|doesnt work|👎|❌)$/i;
-const MAYBE = /^(maybe|possibly|not sure|unsure|idk|\?|❓|🤷|🤷‍♂️|🤷‍♀️)$/i;
-const NONE = /^(none|neither|none work|none of them|neither works|no to all)$/i;
-
-function wordVote(word: string): Vote | null {
-  if (YES.test(word)) return "yes";
-  if (NO.test(word)) return "no";
-  if (MAYBE.test(word)) return "maybe";
-  return null;
-}
+const NONE = /^(none|neither|none work|none of them|neither works|no to all|none of those)$/;
 
 /**
  * Parses emoji reactions and short text replies into votes. Returns [] for anything
@@ -62,7 +53,7 @@ export function parseVotes(msg: Pick<InboundMessage, "text" | "reaction">): Pars
     ];
   }
 
-  const text = msg.text.trim().replace(/[.!]+$/, "");
+  const text = normalizeMessage(msg.text);
   if (!text || text.length > 60) return [];
 
   if (NONE.test(text)) return [{ vote: "no", optionNumber: null, allOptions: true }];

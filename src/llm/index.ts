@@ -1,11 +1,17 @@
 import { hasAnthropic } from "../config.ts";
 import type { Brain } from "./brain.ts";
 import { ClaudeBrain } from "./claude.ts";
+import { classifyWithRules } from "./classify.ts";
+import type { ClassifyContext } from "./brain.ts";
 import { interpretWithRules } from "./interpret.ts";
 import { renderTemplate } from "./templates.ts";
 
 /** Rules + templates only: deterministic, free, and used in tests. */
 export class TemplateBrain implements Brain {
+  async classify(text: string, ctx: ClassifyContext) {
+    return classifyWithRules(text, ctx);
+  }
+
   async interpret(text: string, opts: { now: Date; timezone: string; window?: { start: string; end: string } }) {
     return interpretWithRules(text, opts).result;
   }
