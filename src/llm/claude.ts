@@ -105,7 +105,7 @@ Kinds:
 - For new_request too: fill attendance when the message says who has to make it. Otherwise leave it null.
 - other: anything else, including a bare name or a greeting.
 
-For requests: interpret relative dates against the current local date and time you are given. Give the whole window people would consider, not a single time: for "dinner Saturday" the window is that Saturday from 00:00 to 24:00 and the preferred hours capture "dinner". Times outside the preferred hours are never proposed. Use the activity's usual hours (dinner 17-22, lunch 11-14, coffee 8-17), unless the message asks for a time or part of day ("dinner at 4", "brunch in the afternoon"): then set the preferred hours to cover exactly that and time_requested to true. If that time runs past midnight, extend the window end to cover it. Duration: what the activity typically takes (dinner ~120, coffee ~60, a hike ~180) unless the message says otherwise. If no time frame is given, use the next 7 days. Never start the window in the past.`;
+For requests: interpret relative dates against the current local date and time you are given. Give the whole window people would consider, not a single time: for "dinner Saturday" the window is that Saturday from 00:00 to 24:00 and the preferred hours capture "dinner". Times outside the preferred hours are never proposed. Use the activity's usual hours (dinner 17-22, lunch 11-14, coffee 9-17), unless the message asks for a time or part of day ("dinner at 4", "brunch in the afternoon"): then set the preferred hours to cover exactly that and time_requested to true. If that time runs past midnight, extend the window end to cover it. Duration: what the activity typically takes (dinner ~120, coffee ~60, a hike ~180) unless the message says otherwise. If no time frame is given, use the next 7 days. Never start the window in the past.`;
 
 const COMPOSE_SYSTEM = `You write short messages for a friendly planning bot, posted in a group chat or sent privately to one member.
 
@@ -207,7 +207,7 @@ function toInterpretation(out: Interpreted, opts: { now: Date; timezone: string;
 
 // One call for any message the rules don't settle: what it is about, in one of a few kinds.
 const ClassifySchema = z.object({
-  kind: z.enum(["vote", "constraint", "suggested_time", "mute", "unmute", "duration_change", "attendance_change", "role_change", "nudge", "new_request", "question", "other"]),
+  kind: z.enum(["vote", "acknowledgement", "constraint", "suggested_time", "mute", "unmute", "duration_change", "attendance_change", "role_change", "nudge", "new_request", "question", "other"]),
   vote: z.enum(["yes", "no", "maybe"]).nullable().describe("vote only: yes, no or maybe."),
   windows: z
     .array(z.object({ start_local: z.string(), end_local: z.string() }))
@@ -220,6 +220,7 @@ const ClassifySchema = z.object({
 export type ClassifyOutput = z.infer<typeof ClassifySchema>;
 
 const CLASSIFY_SYSTEM = `You classify one message sent to a group-planning bot named Coral, in a private chat about a plan or in the group. Pick the one kind it is:
+- acknowledgement: only thanks ("k thx", "ty", "thx!"). Not a vote.
 - vote: a reply to a proposed time. vote is yes, no or maybe. If it also says a time can't work ("no, I can't do Saturdays"), add windows.
 - constraint: says a time can't work, without voting on the current one ("I can't do Saturday").
 - suggested_time: proposes a different time ("how about Thursday instead", "next Sunday works better"). Add windows.
@@ -313,6 +314,8 @@ export class ClaudeBrain implements Brain {
       message.kind === "duration_unclear" ||
       message.kind === "preferences_saved" ||
       message.kind === "attendance_set" ||
+      message.kind === "acknowledgement" ||
+      message.kind === "group_command_in_dm" ||
       message.kind.startsWith("nudge") ||
       message.kind === "attendance_organizer_only" ||
       message.kind.startsWith("follow_up_")

@@ -1,4 +1,4 @@
-import { isMuteRequest, isUnmuteRequest, wholeVote, DURATION_CHANGE, LEADING_NO, normalizeMessage } from "../messaging/intent.ts";
+import { isAcknowledgement, isMuteRequest, isUnmuteRequest, wholeVote, DURATION_CHANGE, LEADING_NO, normalizeMessage } from "../messaging/intent.ts";
 import type { Classification, ClassifyContext } from "./brain.ts";
 import { parseAttendanceWithRules, readConstraint, stripAttendance } from "./rules.ts";
 
@@ -10,6 +10,7 @@ export function classifyWithRules(text: string, ctx: ClassifyContext): Classific
   if (isMuteRequest(text)) return { kind: "mute" };
   if (isUnmuteRequest(text)) return { kind: "unmute" };
   const t = normalizeMessage(text);
+  if (isAcknowledgement(t)) return { kind: "acknowledgement" };
   const vote = wholeVote(t);
   if (vote) return { kind: "vote", vote };
   const change = DURATION_CHANGE.exec(t);

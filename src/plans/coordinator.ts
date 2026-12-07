@@ -24,8 +24,8 @@ import type {
   Vote,
 } from "../types.ts";
 import { EVERYONE } from "../types.ts";
-import { readConstraint } from "../llm/rules.ts";
-import { DURATION_CHANGE, isMuteRequest, isUnmuteRequest, NUDGE_COMMAND } from "../messaging/intent.ts";
+import { parseAttendanceWithRules, readConstraint, stripAttendance } from "../llm/rules.ts";
+import { DURATION_CHANGE, isMuteRequest, isUnmuteRequest, NUDGE_COMMAND, normalizeMessage } from "../messaging/intent.ts";
 import { formatDuration, parseDurationReply } from "./duration.ts";
 import { KeyedLock } from "./lock.ts";
 import { mergePreferences, describeUpdate } from "./preferences.ts";
@@ -34,6 +34,7 @@ import {
   bestPartialOptions,
   COLLECTING_GRACE_MS,
   computeDeadline,
+  deadlineOutsideQuiet,
   evaluateRound,
   NUDGE_GAP_MS,
   reminderDue,
@@ -185,6 +186,11 @@ export class Coordinator {
    */
   private async handleDirect(msg: InboundMessage): Promise<void> {
     const sender = await this.repo.upsertUserByAddress(msg.from);
+    // Organizer commands are group actions: in a private chat they get pointed at the group.
+    if (await this.isOrganizerCommand(msg, sender)) {
+      await this.sayDirect(sender.address, { kind: "group_command_in_dm" });
+      return;
+    }
     const target = msg.reaction?.targetHandle ?? msg.replyToHandle;
     const linked = target ? await this.repo.getProposalMessage(target) : null;
 
@@ -236,6 +242,23 @@ export class Coordinator {
       }
       await this.handleVotes(current, sender, msg, slots);
     });
+  }
+
+  /**
+   * "@coral nudge", "@coral need at least 3", "make it 3 hours" from the organizer of an open
+   * plan, in a private chat. Those only work in the group, so this is answered there, not applied.
+   */
+  private async isOrganizerCommand(msg: InboundMessage, sender: User): Promise<boolean> {
+    const text = msg.text.trim();
+    if (!text) return false;
+    const bare = normalizeMessage(stripMention(text));
+    const command =
+      isMentioned(text) ||
+      NUDGE_COMMAND.test(bare) ||
+      DURATION_CHANGE.test(bare) ||
+      (parseAttendanceWithRules(text) !== null && stripAttendance(text).replace(/[\s,.!?]/g, "") === "");
+    if (!command) return false;
+    return (await this.openPlansFor(sender)).some((p) => p.organizerId === sender.id);
   }
 
   /** Open plans this person is in. */
@@ -625,7 +648,8 @@ export class Coordinator {
 
     // One time per round: the best one not offered before.
     const best = ranked[0];
-    const deadline = computeDeadline(now, best.start);
+    // Never inside quiet hours: the deadline moves to 8 AM, or 10 PM, so people can answer.
+    const deadline = deadlineOutsideQuiet(computeDeadline(now, best.start), best.start, now, plan.timezone);
 
     const slots = await this.repo.addSlots([
       {
@@ -1058,6 +1082,9 @@ export class Coordinator {
     if (!c) return false;
     const slot = slots[0];
     switch (c.kind) {
+      case "acknowledgement":
+        await this.sayDirect(voter.address, { kind: "acknowledgement" });
+        return true;
       case "mute":
         await this.muteReminders(plan, voter);
         return true;
@@ -1318,7 +1345,7 @@ export class Coordinator {
     const now = this.now();
     const isOrganizer = sender.id === plan.organizerId;
     const last = plan.durationChangedAt ? Date.parse(plan.durationChangedAt) : null;
-    if (!isOrganizer && last !== null && now.getTime() - last < DURATION_COOLDOWN_MS) {
+    if (!isOrganizer && last !== null && now.getTime() - last < config.durationChangeCooldownMinutes * 60_000) {
       await this.say(plan.groupId, { kind: "duration_cooldown" });
       return;
     }
@@ -1370,7 +1397,8 @@ export class Coordinator {
 
   /** "on Thu, Dec 10, 5 PM–9 PM": a suggested window in the plan's timezone. */
   private describeWindow(window: TimeWindow, timezone: string): string {
-    const day = windowLabel(window.start, window.end, timezone);
+    // "Thu, Dec 10, 5 PM–9 PM": the suggestion reads "suggested Thu, Dec 10 instead".
+    const day = windowLabel(window.start, window.end, timezone).replace(/^on /, "");
     return window.from !== null && window.to !== null ? `${day}, ${clock(window.from)}–${clock(window.to)}` : day;
   }
 
@@ -1496,9 +1524,6 @@ export class Coordinator {
     }
   }
 }
-
-/** Changes to the length by anyone but the organizer wait this long after the last one. */
-const DURATION_COOLDOWN_MS = 10 * 60_000;
 
 /** How long the organizer has to answer a suggestion made while a round is open. */
 const SUGGESTION_WAIT_MS = 30 * 60_000;

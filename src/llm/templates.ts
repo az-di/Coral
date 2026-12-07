@@ -48,15 +48,18 @@ export function renderTemplate(m: BotMessage): string {
     case "dm_failed":
       return `I couldn't DM ${list(m.names)} a calendar link, so I'll plan without ${m.names.length === 1 ? "that calendar" : "those calendars"}. Everyone can still vote.`;
     case "proposal": {
-      const what = m.groupName ? `${m.activity} in ${m.groupName}` : m.activity;
+      const what = m.activity;
+      // From a group chat, the bot says so: the chat's name is where the message came from, not the place.
       const intro =
         m.reason === "length_changed"
           ? "Here's a new time, so please vote again."
           : m.reason === "after_no"
           ? `That time didn't work for everyone, so how about this for ${what} instead?`
-          : m.organizerName
-            ? `Hi${m.name ? ` ${m.name}` : ""}! ${m.organizerName} is planning ${what}. Can you make it?`
-            : `Hi${m.name ? ` ${m.name}` : ""}! Here's a time for ${what}. Can you make it?`;
+          : m.groupName
+            ? `Coral here (from ${m.groupName}): can you make ${what} at this time?`
+            : m.organizerName
+              ? `Hi${m.name ? ` ${m.name}` : ""}! ${m.organizerName} is planning ${what}. Can you make it?`
+              : `Hi${m.name ? ` ${m.name}` : ""}! Here's a time for ${what}. Can you make it?`;
       return `${intro}
 
 ${m.slotLabel}
@@ -149,6 +152,10 @@ ${howToVote(m.reactions)} Please answer by ${m.deadlineLabel}.`;
       const who = m.organizerName ? `${m.organizerName} is` : "the group is";
       return `Hey${m.name ? ` ${m.name}` : ""}, ${who} hoping you can make ${m.activity} on ${m.slotLabel}. ${howToVote(m.reactions)} Voting closes ${m.deadlineLabel}.`;
     }
+    case "acknowledgement":
+      return "👍";
+    case "group_command_in_dm":
+      return "Send that in the group chat.";
     case "nudged":
       return m.count === 1
         ? "Reminded the person who hasn't answered yet."

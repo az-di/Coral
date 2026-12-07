@@ -629,7 +629,7 @@ test("follow-up: a suggested time goes to the organizer, and the next round uses
   assert.equal(groupMessageCount(messenger), groupBefore, "still nothing for the group");
   const toOrganizer = messenger.outbox.filter((o) => o.kind === "direct" && o.to === ALICE && /suggested .* instead/.test(o.content));
   assert.equal(toOrganizer.length, 1, "the organizer decides");
-  assert.match(toOrganizer[0].content, /suggested on Sun, Nov 8, 5 PM–10 PM instead, for dinner\. Should I try for that time\?/);
+  assert.match(toOrganizer[0].content, /suggested Sun, Nov 8, 5 PM–10 PM instead, for dinner\. Should I try for that time\?/);
   assert.equal((await plan()).status, "asking", "waiting on the organizer");
 
   await dm(ALICE, "yes");
@@ -669,7 +669,7 @@ test("follow-up: no reply in time moves on, and the organizer hears about an una
   await coordinator.tick();
   assert.equal((await plan()).round, 2, "the wait ran out, so round 2 went out");
   assert.ok(
-    messenger.outbox.some((o) => o.to === ALICE && /^I didn't hear back about on Sun, Nov 8, 5 PM–10 PM, so I'll keep to the usual times for dinner\./.test(o.content)),
+    messenger.outbox.some((o) => o.to === ALICE && /^I didn't hear back about Sun, Nov 8, 5 PM–10 PM, so I'll keep to the usual times for dinner\./.test(o.content)),
     "the organizer is told the suggestion wasn't answered",
   );
 });
@@ -1082,7 +1082,7 @@ test("a suggested time volunteered while a round is open goes to the organizer; 
   await dm(BOB, "next Sunday evening works better");
   assert.equal((await plan()).status, "asking", "waiting on the organizer");
   assert.ok(
-    messenger.outbox.some((o) => o.to === ALICE && /suggested on Sun, Nov 8, 5 PM–10 PM instead, for dinner\. Should I try for that time\?/.test(o.content)),
+    messenger.outbox.some((o) => o.to === ALICE && /suggested Sun, Nov 8, 5 PM–10 PM instead, for dinner\. Should I try for that time\?/.test(o.content)),
     "the organizer decides",
   );
   await dm(ALICE, "yes");
@@ -1128,13 +1128,13 @@ test("a casual DM stop mutes reminders, and a casual DM turn-back-on unmutes the
   assert.ok(messenger.outbox.some((o) => o.to === CARA && o.content === "Okay, reminders are back on for this plan."));
 });
 
-test("a thanks-only DM is not a vote, and gets the short hint", async () => {
+test("a thanks-only DM is not a vote, and gets a 👍 at most", async () => {
   const { repo, messenger, send, dm, plan } = setup();
   await send(ALICE, "@coral dinner next weekend");
   await dm(CARA, "k thx");
   const cara = await repo.upsertUserByAddress(CARA);
   assert.equal(repo.responses.filter((r) => r.userId === cara.id).length, 0);
-  assert.match(messenger.outbox.at(-1)!.content, /^Sorry, I didn't catch that\. Reply 👍, 👎, or ❓ to the time, or say 'stop' to pause reminders\./);
+  assert.equal(messenger.outbox.at(-1)!.content, "👍");
   assert.equal((await plan()).status, "proposed");
 });
 
@@ -1157,4 +1157,61 @@ test("a message the classifier reads as a vote is recorded as one", async () => 
   const bob = await repo.upsertUserByAddress(BOB);
   assert.ok(repo.responses.some((r) => r.userId === bob.id && r.vote === "yes"), "recorded as a yes");
   assert.equal((await plan()).status, "proposed");
+});
+
+// ─── organizer commands, cooldown, coffee, quiet-hour deadlines ───
+
+test("organizer commands sent privately get 'Send that in the group chat.' and change nothing", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  const groupBefore = groupMessageCount(messenger);
+  await dm(ALICE, "@coral nudge");
+  assert.equal(messenger.outbox.at(-1)!.content, "Send that in the group chat.");
+  assert.equal(messenger.outbox.filter((o) => /hoping you can make/.test(o.content)).length, 0, "no nudge went out");
+
+  await dm(ALICE, "@coral need at least 3");
+  assert.equal(messenger.outbox.at(-1)!.content, "Send that in the group chat.");
+  assert.deepEqual((await plan()).attendance, { kind: "everyone" }, "not applied");
+  await dm(ALICE, "make it 3 hours");
+  assert.equal(messenger.outbox.at(-1)!.content, "Send that in the group chat.");
+  assert.equal((await plan()).request.durationMinutes, 120);
+  assert.equal(groupMessageCount(messenger), groupBefore, "the group heard nothing from the private chat");
+});
+
+test("the same command in the group applies once, after a private attempt", async () => {
+  const { repo, messenger, send, dm, plan } = setup();
+  await send(ALICE, "@coral dinner next weekend");
+  await dm(ALICE, "@coral need at least 3");
+  await send(ALICE, "@coral need at least 3");
+  assert.deepEqual((await plan()).attendance, { kind: "min", count: 3 });
+  const confirmations = messenger.outbox.filter((o) => o.kind === "group" && /lock dinner as soon as 3 people can make it/.test(o.content));
+  assert.equal(confirmations.length, 1, "confirmed once in the group");
+});
+
+test("a duration change by a member waits out a 5-minute cooldown", async () => {
+  const { repo, send, plan, advance, coordinator } = setup();
+  await repo.upsertUserByAddress(BOB, { name: "Bob" });
+  await send(ALICE, "@coral dinner next weekend");
+  await send(BOB, "@coral make it 3 hours");
+  advance(4 * 60_000);
+  await coordinator.tick();
+  await send(CARA, "@coral make it 1 hour");
+  assert.equal((await plan()).request.durationMinutes, 180, "still inside the cooldown");
+  advance(2 * 60_000);
+  await send(CARA, "@coral make it 1 hour");
+  assert.equal((await plan()).request.durationMinutes, 60, "six minutes on, the change goes through");
+});
+
+test("coffee starts at 9 AM by default", async () => {
+  const { send, plan } = setup();
+  await send(ALICE, "@coral coffee tomorrow");
+  assert.equal((await plan()).request.preferredStartHour, 9);
+});
+
+test("a vote deadline that falls in quiet hours moves to 8 AM", async () => {
+  const { send, plan, advance } = setup();
+  advance(19 * 3_600_000); // Thu Oct 29, 5:00 AM Pacific
+  await send(ALICE, "@coral dinner next weekend");
+  // 24 hours after the proposal is 5:00 AM Fri Oct 30: quiet. Moved to 8:00 AM Pacific, 15:00 UTC.
+  assert.equal((await plan()).deadline, "2026-10-30T15:00:00.000Z");
 });

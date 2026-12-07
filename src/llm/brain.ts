@@ -93,6 +93,10 @@ export type BotMessage =
   | { kind: "nudge_wait"; when: string }
   /** To the organizer: who is still to answer. */
   | { kind: "nudge_status"; activity: string; names: string[]; deadlineLabel: string }
+  /** A DM that's only thanks: a short 👍, and no vote. */
+  | { kind: "acknowledgement" }
+  /** An organizer command sent in a private chat: those only work in the group. */
+  | { kind: "group_command_in_dm" }
   /** To a person who asked to stop reminders. `organizerName` is null when they are the organizer. */
   | { kind: "nudge_stop_ack"; organizerName: string | null }
   /** To the organizer: someone turned off reminders for the plan. */
@@ -141,6 +145,7 @@ export type Interpretation =
  */
 export type MessageKind =
   | "vote"
+  | "acknowledgement"
   | "constraint"
   | "suggested_time"
   | "mute"

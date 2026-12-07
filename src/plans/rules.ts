@@ -74,6 +74,23 @@ export function nudgeOffsets(roundStartedAt: Date, deadline: Date): number[] {
 }
 
 /**
+ * A vote deadline outside quiet hours (22:00 to 08:00 local). It moves to the end of quiet
+ * hours (08:00) when that's still before the proposed time, otherwise to their start (22:00).
+ * If neither works, the deadline stays as it was.
+ */
+export function deadlineOutsideQuiet(deadline: Date, proposedStart: Date, now: Date, timezone: string): Date {
+  if (!isQuiet(deadline.getTime(), timezone)) return deadline;
+  const MINUTE = 60_000;
+  let after = deadline.getTime();
+  for (let i = 0; i < 24 * 60 && isQuiet(after, timezone); i++) after += MINUTE;
+  if (after < proposedStart.getTime()) return new Date(after);
+  let before = deadline.getTime();
+  for (let i = 0; i < 24 * 60 && isQuiet(before, timezone); i++) before -= MINUTE;
+  const start = before + MINUTE;
+  return start > now.getTime() ? new Date(start) : deadline;
+}
+
+/**
  * Index of the nudge due now (0, 1 or 2), or null. Muted people get none. A nudge
  * that would land in quiet hours goes out at the last allowed time before them.
  */

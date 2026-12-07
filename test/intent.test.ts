@@ -181,6 +181,20 @@ const ROWS: Row[] = [
   { text: "what's the deadline", kind: "question" },
   { text: "is the time still good", kind: "question" },
 
+  // ── acknowledgement: thanks, not an answer
+  { text: "k thx", kind: "acknowledgement" },
+  { text: "kk thanks", kind: "acknowledgement" },
+  { text: "ty", kind: "acknowledgement" },
+  { text: "thx!", kind: "acknowledgement" },
+  { text: "thanks", kind: "acknowledgement" },
+  { text: "ok thx", kind: "acknowledgement" },
+  { text: "thank you", kind: "acknowledgement" },
+  { text: "thx!!", kind: "acknowledgement" },
+  { text: "tysm", kind: "acknowledgement" },
+  { text: "got it thanks", kind: "acknowledgement" },
+  { text: "cool thx", kind: "acknowledgement" },
+  { text: "thanks!", kind: "acknowledgement" },
+
   // ── other: chatter and anything else
   { text: "lol", kind: "other" },
   { text: "haha that's funny", kind: "other" },
@@ -192,7 +206,6 @@ const ROWS: Row[] = [
   { text: "cool cool", kind: "other" },
   { text: "hi", kind: "other" },
   { text: "ha", kind: "other" },
-  { text: "k thx", kind: "other" },
   { text: "stop, friday works", kind: "other" },
 ];
 
@@ -243,7 +256,7 @@ test("every kind has at least ten phrasings", () => {
     const n = ROWS.filter((r) => r.kind === kind).length;
     assert.ok(n >= 10, `${kind} has ${n}`);
   }
-  assert.equal(kinds.length, 12, "all twelve kinds are covered");
+  assert.equal(kinds.length, 13, "all thirteen kinds are covered");
 });
 
 test("rules: whenever the rules answer, the answer is the expected kind (and vote)", () => {

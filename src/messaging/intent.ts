@@ -85,6 +85,15 @@ export function wordVote(word: string): Vote | null {
   return wholeVote(word);
 }
 
+const ACK_WORDS = new Set(["k", "kk", "kkk", "ok", "okay", "cool", "thx", "thanks", "thank", "you", "ty", "tysm", "thnx", "tyvm", "u", "great", "nice", "perfect", "sweet", "awesome", "got", "it", "bet"]);
+const THANKS_WORDS = new Set(["thx", "thanks", "thank", "ty", "tysm", "thnx", "tyvm"]);
+
+/** Thanks, not an answer: "k thx", "kk thanks", "ty", "thx!". No vote; a short 👍 at most. */
+export function isAcknowledgement(text: string): boolean {
+  const tokens = normalizeMessage(text).replace(/[,!.]/g, " ").split(/\s+/).filter(Boolean);
+  return tokens.length > 0 && tokens.every((t) => ACK_WORDS.has(t)) && tokens.some((t) => THANKS_WORDS.has(t));
+}
+
 /** "make it 3 hours", "let's do 3 hrs", "change it to 90 min", "make it longer". Captures what follows. */
 export const DURATION_CHANGE = /^(?:make it|change (?:it )?to|let'?s make it|let'?s do|switch (?:it )?to|go with|make that)\s+/;
 

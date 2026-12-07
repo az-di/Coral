@@ -12,6 +12,8 @@ export const config = {
   defaultTimezone: env("DEFAULT_TIMEZONE", "America/Los_Angeles"),
   schedulerIntervalMs: Number(env("SCHEDULER_INTERVAL_MS", "60000")),
   /** After an essential "no", how long to wait for a better time. 0 skips the question. */
+  /** After a length change by anyone but the organizer, how long before another change by someone else. */
+  durationChangeCooldownMinutes: Number(env("DURATION_CHANGE_COOLDOWN_MINUTES", "5")),
   followUpWaitMinutes: Number(env("FOLLOW_UP_WAIT_MINUTES", "0")),
 
   /** Provider names to run (see messaging/registry.ts). Empty = every provider with credentials. */

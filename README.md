@@ -13,7 +13,8 @@ activity's usual length: dinner and drinks 2 hours, lunch and brunch 90 minutes,
 breakfast 90 minutes, coffee 1 hour, movie 2.5 hours, game night 3 hours, and 2
 hours for anything else. Nobody is asked. Anyone in the plan can change it
 ("@coral make it 3 hours"); the group hears who changed it and how to change it
-back. Changes by anyone but the organizer wait out a 10-minute cooldown.
+back. Changes by anyone but the organizer wait out a cooldown of 5 minutes
+(`DURATION_CHANGE_COOLDOWN_MINUTES`).
 
 ## How a plan flows
 
@@ -53,6 +54,15 @@ After an essential "no" the next round starts straight away, for everyone. If
 `FOLLOW_UP_WAIT_MINUTES` is set above 0, the person who said no is first asked
 "Is there a time that works better for you?" and the round waits up to that long
 for them. That question is off by default (the value is 0).
+
+Organizer commands ("@coral nudge", "@coral need at least 3", "make it 3 hours") work in the
+group chat. Sent in a private chat, the bot replies "Send that in the group chat." and
+changes nothing, so the group only ever sees one copy of a command.
+
+Thanks in a private chat ("k thx", "ty", "thx!") is not a vote. The bot answers 👍 at most.
+
+Vote deadlines avoid quiet hours (10 PM to 8 AM, the plan's timezone). A deadline that
+falls in them moves to 8 AM, if that's still before the proposed time, or to 10 PM otherwise.
 
 Constraints people volunteer are saved for the plan and avoided in every later
 round. "I can't do Saturday" works in the group or privately. A private reply

@@ -14,7 +14,7 @@ interface ActivityDefaults {
 
 export const ACTIVITY_DEFAULTS: Record<string, ActivityDefaults> = {
   breakfast: { durationMinutes: 90, preferredStartHour: 8, preferredEndHour: 11 },
-  coffee: { durationMinutes: 60, preferredStartHour: 8, preferredEndHour: 17 },
+  coffee: { durationMinutes: 60, preferredStartHour: 9, preferredEndHour: 17 },
   brunch: { durationMinutes: 90, preferredStartHour: 10, preferredEndHour: 14 },
   lunch: { durationMinutes: 90, preferredStartHour: 11, preferredEndHour: 14 },
   dinner: { durationMinutes: 120, preferredStartHour: 17, preferredEndHour: 22 },
